@@ -82,6 +82,13 @@ defmodule Mix.Tasks.SootDevice.InstallTest do
       assert diff =~ "Test.Telemetry.SystemHealth.memory_sample/0"
       assert diff =~ "stream :disk do"
       assert diff =~ "Test.Telemetry.SystemHealth.disk_sample/0"
+
+      # Each is a batch stream binding the backend's field names to
+      # Mobius metrics.
+      assert diff =~ "report(:batch, every: {5, :minute}, resolution: {1, :minute})"
+      assert diff =~ "metric(:load_1m, :last_value)"
+      assert diff =~ "metric(:swap_used_bytes, :last_value)"
+      assert diff =~ ~s|constant(:mount_point, "/")|
     end
 
     test "leaves the telemetry block empty under --no-example" do
@@ -94,7 +101,8 @@ defmodule Mix.Tasks.SootDevice.InstallTest do
       refute diff =~ "stream :memory"
       refute diff =~ "stream :disk"
       assert diff =~ "telemetry do"
-      assert diff =~ "stream :vibration"
+      assert diff =~ "# stream :environment do"
+      assert diff =~ "#   report :batch"
     end
   end
 
@@ -142,10 +150,10 @@ defmodule Mix.Tasks.SootDevice.InstallTest do
       assert diff =~ "swap_total_bytes:"
       assert diff =~ "swap_used_bytes:"
 
-      # Disk field names match the backend's default :disk stream.
-      assert diff =~ "mount_point:"
-      assert diff =~ "inode_total:"
-      assert diff =~ "inode_used:"
+      # Disk: byte counts only. The mount point is a constant on the
+      # stream and :disksup has no inode counts.
+      refute diff =~ "mount_point:"
+      refute diff =~ "inode_total:"
     end
 
     test "adds :os_mon to extra_applications under --example" do

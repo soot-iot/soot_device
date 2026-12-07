@@ -14,15 +14,18 @@ defmodule Mix.Tasks.SootDevice.Install.Docs do
     #{short_doc()}
 
     Generates a `<App>.Device` module that uses the `SootDevice` DSL
-    (with stub `identity`, `shadow`, `commands`, and `telemetry` blocks),
-    a `<App>.SootDeviceConfig` helper, and wires `<App>.Device` into the
-    application supervision tree.
+    (`identity`, `shadow`, `commands` and `telemetry` blocks), a
+    `<App>.SootDeviceConfig` helper, and wires the device into the
+    application supervision tree. The device starts Mobius (its store
+    for numeric data) and MobiusSmarts health detection with their
+    defaults; add `mobius do … end` / `health do … end` blocks to the
+    generated module to change them.
 
-    Use this installer for the higher-level declarative DSL — a single
-    `device do … end` shape on top of `soot_device_protocol`. For
-    imperative control over enrollment/contract/MQTT/shadow/commands/
-    telemetry, use `mix igniter.install soot_device_protocol` instead.
-    The two installers are alternatives.
+    Use this installer for the declarative DSL on top of
+    `soot_device_protocol`. For imperative control over
+    enrollment/contract/MQTT/shadow/commands/telemetry, use
+    `mix igniter.install soot_device_protocol` instead. The two
+    installers are alternatives.
 
     ## Example
 
@@ -39,14 +42,12 @@ defmodule Mix.Tasks.SootDevice.Install.Docs do
       * `--example` / `--no-example` — when set (default: ON),
         generates a `<App>.Telemetry.SystemHealth` module that samples
         CPU load + utilization, memory, and disk usage on Linux /
-        Nerves targets, and wires three telemetry streams (`:cpu`,
-        `:memory`, `:disk`) in the generated device module pointing
-        at it. Adapted from
-        `NervesHubLink.Extensions.Health.MetricSet`. Field names
-        match the backend's `soot_telemetry` default streams of the
-        same names so the data lands in ClickHouse without further
-        mapping. Pass `--no-example` to leave the `telemetry do …
-        end` block empty.
+        Nerves targets, and declares three batch telemetry streams
+        (`:cpu`, `:memory`, `:disk`) in the generated device module
+        that sample it into Mobius and upload one row per minute (per
+        five minutes for disk). Field names match the backend's
+        `soot_telemetry` default streams of the same names. Pass
+        `--no-example` to leave the `telemetry do … end` block empty.
       * `--tests` / `--no-tests` — when set (default: ON), composes
         `mix soot_device.gen.tests` to scaffold a default ExUnit
         suite (host + QEMU integration tests, `<App>.QEMU` helper,
@@ -111,8 +112,8 @@ if Code.ensure_loaded?(Igniter) do
     # The default is on; `--no-tests` skips composition for operators
     # who want a bare install.
     #
-    # `--example` flows through so the example-only telemetry test +
-    # the `:duxedo` dep land alongside `<App>.Telemetry.SystemHealth`.
+    # `--example` flows through so the example-only telemetry test
+    # lands alongside `<App>.Telemetry.SystemHealth`.
     defp maybe_compose_gen_tests(igniter, options) do
       if options[:tests] do
         argv =
@@ -300,21 +301,46 @@ if Code.ensure_loaded?(Igniter) do
         if options[:example] do
           """
             stream :cpu do
-              sample interval: 60_000, source: &#{health_inspect}.cpu_sample/0
+              report :batch, every: {5, :minute}, resolution: {1, :minute}
+              metric :load_1m, :last_value
+              metric :load_5m, :last_value
+              metric :load_15m, :last_value
+              metric :user_pct, :last_value
+              metric :system_pct, :last_value
+              metric :iowait_pct, :last_value
+              sample interval: {10, :second}, source: &#{health_inspect}.cpu_sample/0
             end
 
             stream :memory do
-              sample interval: 60_000, source: &#{health_inspect}.memory_sample/0
+              report :batch, every: {5, :minute}, resolution: {1, :minute}
+              metric :total_bytes, :last_value
+              metric :used_bytes, :last_value
+              metric :available_bytes, :last_value
+              metric :cached_bytes, :last_value
+              metric :swap_total_bytes, :last_value
+              metric :swap_used_bytes, :last_value
+              sample interval: {30, :second}, source: &#{health_inspect}.memory_sample/0
             end
 
             stream :disk do
-              sample interval: 300_000, source: &#{health_inspect}.disk_sample/0
+              report :batch, every: {15, :minute}, resolution: {5, :minute}
+              constant :mount_point, "/"
+              metric :total_bytes, :last_value
+              metric :used_bytes, :last_value
+              metric :available_bytes, :last_value
+              sample interval: {5, :minute}, source: &#{health_inspect}.disk_sample/0
             end
           """
         else
           """
-            # stream :vibration do
-            #   sample interval: 1_000, source: &__MODULE__.read_vibration/0
+            # stream :environment do
+            #   report :batch, every: {5, :minute}, resolution: {1, :minute}
+            #   metric :temperature_c, :last_value
+            #   sample interval: {1, :second}, source: &__MODULE__.read_environment/0
+            # end
+            #
+            # stream :door do
+            #   report :immediate
             # end
           """
         end
@@ -328,8 +354,18 @@ if Code.ensure_loaded?(Igniter) do
       `<App>.SootDeviceConfig.device_opts/0` and override these via
       `Keyword.merge` inside `SootDevice.Runtime`.
 
-      Generated stub — flesh out the four DSL sections as your
-      device behavior grows.
+      Telemetry streams are named after streams the backend declares.
+      A `report :batch` stream binds schema fields to Mobius metrics
+      and uploads one row per resolution window; a `report :immediate`
+      stream uploads each row passed to `report/2` at once. See
+      `SootDevice` for the full DSL, including the `mobius` and
+      `health` blocks, which are left at their defaults here.
+
+      Shadow and commands need an MQTT connection: pass `mqtt: [...]`
+      options from `<App>.SootDeviceConfig.device_opts/1`.
+
+      Generated stub — flesh out the sections as your device behavior
+      grows.
       \"\"\"
 
       use SootDevice,
@@ -361,7 +397,7 @@ if Code.ensure_loaded?(Igniter) do
       #
       # def handle_led(_value, _meta), do: :ok
       # def handle_reboot(_payload, _meta), do: :ok
-      # def read_vibration, do: %{"x" => :rand.uniform()}
+      # def read_environment, do: %{temperature_c: 21.4}
       """
     end
 
@@ -378,13 +414,12 @@ if Code.ensure_loaded?(Igniter) do
     end
 
     # Adapted from `NervesHubLink.Extensions.Health.MetricSet.{CPU,Memory,Disk}`.
-    # Each sampler returns a map keyed by the field names declared in
-    # the matching `:cpu` / `:memory` / `:disk` telemetry stream on
-    # the backend (`SootTelemetry.Stream.Definition` defaults from
-    # `mix soot_telemetry.install`). Numbers come from /proc on Linux
-    # and `:os_mon`'s `:cpu_sup` / `:disksup` for portable CPU + disk
-    # data; the operator owns this file post-install and can swap in
-    # board-specific probes (RPi `vcgencmd`, BMP-style sensors, etc.)
+    # Each sampler returns a map of measurements keyed by the field
+    # names of the matching `:cpu` / `:memory` / `:disk` stream on the
+    # backend (the defaults from `mix soot_telemetry.install`). The
+    # stream's `sample` emits the map as a telemetry event and its
+    # `metric` declarations record the values in Mobius. The operator
+    # owns this file post-install and can swap in board-specific probes
     # without re-running the installer.
     defp health_module_body do
       ~S'''
@@ -397,8 +432,9 @@ if Code.ensure_loaded?(Igniter) do
 
       The map keys returned by `cpu_sample/0`, `memory_sample/0`, and
       `disk_sample/0` match the field names of the matching default
-      streams in `soot_telemetry`, so the data lands in ClickHouse
-      without an explicit field mapping.
+      streams in `soot_telemetry` and the `metric` declarations in the
+      device module's `telemetry` block. A sampler that cannot read its
+      source returns `%{}`, and nothing is recorded for that tick.
       """
 
       @doc "CPU sample — load averages from /proc/loadavg + utilization from :cpu_sup."
@@ -426,15 +462,12 @@ if Code.ensure_loaded?(Igniter) do
             total_bytes = total_kb * 1024
             used_bytes = round(capacity_pct / 100 * total_bytes)
 
+            # :disksup doesn't expose inode counts; the stream's
+            # inode columns are left null.
             %{
-              mount_point: "/",
               total_bytes: total_bytes,
               used_bytes: used_bytes,
-              available_bytes: total_bytes - used_bytes,
-              # :disksup doesn't expose inode counts; left at zero.
-              # Override with `stat -f` or similar if the backend cares.
-              inode_total: 0,
-              inode_used: 0
+              available_bytes: total_bytes - used_bytes
             }
 
           _ ->
@@ -648,8 +681,9 @@ if Code.ensure_loaded?(Igniter) do
 
         1. Set `#{env_prefix}_CONTRACT_URL` and friends to your Soot
            backend URLs.
-        2. Boot the app — the device supervisor blocks on enrollment,
-           then starts the configured shadow/commands/telemetry.
+        2. Boot the app — the device supervisor starts Mobius,
+           enrollment, contract refresh and telemetry. Stream schemas
+           arrive with the contract bundle; nothing is uploaded before.
       #{qemu_lines}\
       """)
     end
@@ -664,7 +698,7 @@ else
     def run(_argv) do
       Mix.shell().error("""
       The task `soot_device.install` requires igniter. Add
-      `{:igniter, "~> 0.6"}` to your project deps and try again, or
+      `{:igniter, "~> 0.9"}` to your project deps and try again, or
       invoke via:
 
           mix igniter.install soot_device

@@ -31,6 +31,12 @@ distinctive enough that there are no collisions across the templates.
   `child_spec/1` returns a valid Supervisor child spec map. Run with
   `mix test`.
 
+- `telemetry_test.exs` — copied only under `--example`. Covers the
+  `<App>.Telemetry.SystemHealth` samplers, the `:cpu` / `:memory` /
+  `:disk` stream declarations in `<App>.Device`, the capture of a
+  sample in Mobius, and the Arrow encoding of a row. Run with
+  `mix test`.
+
 - `qemu_test.exs` — QEMU integration tests tagged `@moduletag :qemu`.
   Boots the firmware image, connects to it over Erlang distribution,
   and asserts the operator's application + DSL module are loaded on

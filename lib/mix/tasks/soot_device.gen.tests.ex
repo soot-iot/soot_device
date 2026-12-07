@@ -54,6 +54,10 @@ defmodule Mix.Tasks.SootDevice.Gen.Tests.Docs do
 
     ## Options
 
+      * `--example` / `--no-example` — also copy
+        `test/<app>/telemetry_test.exs`, which covers the example
+        `<App>.Telemetry.SystemHealth` samplers and streams that
+        `mix soot_device.install --example` generates (default: ON).
       * `--yes` — answer yes to dependency-fetching prompts.
     """
   end
@@ -94,7 +98,6 @@ if Code.ensure_loaded?(Igniter) do
 
       igniter
       |> copy_test_files(app_name, app_module, options)
-      |> maybe_add_duxedo_dep(options)
       # `<App>.QEMU` lives under `test/support/`, so the consumer's
       # mix.exs must compile that folder in :test. igniter.new +
       # nerves.new doesn't add this by default; ensure_test_support/1
@@ -129,24 +132,6 @@ if Code.ensure_loaded?(Igniter) do
 
         Igniter.create_new_file(igniter, destination, contents, on_exists: :skip)
       end)
-    end
-
-    # The example telemetry test exercises the SootDeviceProtocol →
-    # Duxedo capture path; that requires `:duxedo` in the operator's
-    # deps so `Buffer.Duxedo` (which is gated on
-    # `Code.ensure_loaded?(Duxedo.Streams)` at compile time) is
-    # available. The dep is published only as a github-tracked branch
-    # in the soot ecosystem today, matching the convention used by
-    # soot_device_protocol's optional Duxedo backend.
-    defp maybe_add_duxedo_dep(igniter, options) do
-      if options[:example] do
-        Igniter.Project.Deps.add_dep(
-          igniter,
-          {:duxedo, github: "soot-iot/duxedo", branch: "main"}
-        )
-      else
-        igniter
-      end
     end
 
     # `<App>.QEMU` lives in `test/support/`, namespaced under the
@@ -309,12 +294,9 @@ if Code.ensure_loaded?(Igniter) do
         if options[:example] do
           """
 
-            * `test/#{app_name}/telemetry_test.exs` — `:telemetry` event
-              emission + local Duxedo capture/query (added under
-              `--example`).
-            * `:duxedo` added to `mix.exs` deps (github main branch),
-              required by the telemetry test's Duxedo describe block.
-              Run `mix deps.get` once the install completes.
+            * `test/#{app_name}/telemetry_test.exs` — the example
+              samplers, their capture in Mobius, and the Arrow
+              encoding of a row (added under `--example`).
           """
         else
           ""
@@ -358,7 +340,7 @@ else
     def run(_argv) do
       Mix.shell().error("""
       The task `soot_device.gen.tests` requires igniter. Add
-      `{:igniter, "~> 0.6"}` to your project deps and try again, or
+      `{:igniter, "~> 0.9"}` to your project deps and try again, or
       invoke via:
 
           mix igniter.install soot_device

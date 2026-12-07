@@ -51,9 +51,6 @@ defmodule SootDevice.InstallE2ETest do
       label: "soot_device.install"
     )
 
-    # The installer composes `soot_device.gen.tests` which adds the
-    # `:duxedo` dep so the example telemetry test compiles. Fetch
-    # the new transitive deps before running tests.
     run_step!(["deps.get"], cd: project_path, label: "deps.get (post-install)")
 
     {output, code} =
@@ -78,7 +75,7 @@ defmodule SootDevice.InstallE2ETest do
            "qemu_test.exs not generated"
 
     # `--example` (default ON) scaffolds the telemetry test that
-    # exercises :telemetry events + Duxedo capture.
+    # exercises the samplers, Mobius capture and Arrow encoding.
     assert File.exists?(Path.join([project_path, "test", @app_name, "telemetry_test.exs"])),
            "telemetry_test.exs not generated under --example"
 
@@ -110,7 +107,7 @@ defmodule SootDevice.InstallE2ETest do
   end
 
   # Adds `{:soot_device, path: <local>, override: true}` and
-  # `{:igniter, "~> 0.6"}` to the operator's deps so the e2e runs
+  # `{:igniter, "~> 0.9"}` to the operator's deps so the e2e runs
   # against *this* checkout. Igniter is needed at runtime because
   # `mix soot_device.install` is an Igniter task; it does not auto-add
   # itself to the operator's deps.
@@ -124,7 +121,7 @@ defmodule SootDevice.InstallE2ETest do
   defp inject_soot_device_path_dep!(project_path, soot_device_path) do
     script = """
     Mix.install([
-      {:igniter, "~> 0.6"},
+      {:igniter, "~> 0.9"},
       {:soot_device, path: #{inspect(soot_device_path)}, override: true}
     ])
 
@@ -134,7 +131,7 @@ defmodule SootDevice.InstallE2ETest do
       yes?: true
     )
     |> Igniter.Project.Deps.add_dep(
-      {:igniter, "~> 0.6"},
+      {:igniter, "~> 0.9"},
       yes?: true
     )
     |> Igniter.do_or_dry_run(yes: true)

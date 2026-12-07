@@ -26,7 +26,7 @@ defmodule Mix.Tasks.SootDevice.Gen.TestsTest do
       |> assert_creates("test/test/telemetry_test.exs")
     end
 
-    test "covers SystemHealth, :telemetry events, and Duxedo capture" do
+    test "covers SystemHealth, the stream declarations, Mobius capture and Arrow encoding" do
       result =
         test_project(files: %{})
         |> Igniter.compose_task("soot_device.gen.tests", [])
@@ -36,36 +36,34 @@ defmodule Mix.Tasks.SootDevice.Gen.TestsTest do
       # Module + alias rewrites
       assert diff =~ "defmodule Test.TelemetryTest"
       assert diff =~ "Test.Telemetry.SystemHealth"
+      assert diff =~ "alias Test.Device"
 
-      # Three coverage sections live in this file.
+      # Four coverage sections live in this file.
       assert diff =~ "system health samplers"
-      assert diff =~ ":telemetry events from Pipeline.write"
-      assert diff =~ "local capture + query through Duxedo"
+      assert diff =~ "stream declarations"
+      assert diff =~ "local capture in Mobius"
+      assert diff =~ "wire format"
 
-      # The :telemetry event we assert on must match the event the
-      # pipeline actually emits — keep these in lock-step.
-      assert diff =~ "[:soot_device, :pipeline, :write]"
-      assert diff =~ "Duxedo.Streams.take_oldest"
+      # The names must match what the device's samplers and metrics use.
+      assert diff =~ "SootDevice.Sampler.emit([:soot, :cpu]"
+      assert diff =~ ~s("soot.cpu.load_1m")
+      assert diff =~ "SootDevice.Runtime.metrics(Device)"
     end
 
-    test "adds :duxedo as a dep so Buffer.Duxedo is available at compile time" do
+    test "adds no dependency: Mobius and arrow come with soot_device" do
       result =
         test_project(files: %{})
         |> Igniter.compose_task("soot_device.gen.tests", [])
 
-      diff = diff(result, only: "mix.exs")
-      assert diff =~ ":duxedo"
-      assert diff =~ "soot-iot/duxedo"
+      refute diff(result, only: "mix.exs") =~ "github:"
     end
 
-    test "skips telemetry_test.exs and the :duxedo dep under --no-example" do
+    test "skips telemetry_test.exs under --no-example" do
       result =
         test_project(files: %{})
         |> Igniter.compose_task("soot_device.gen.tests", ["--no-example"])
 
-      full_diff = diff(result)
-      refute full_diff =~ "test/test/telemetry_test.exs"
-      refute full_diff =~ ":duxedo"
+      refute diff(result) =~ "test/test/telemetry_test.exs"
     end
   end
 
