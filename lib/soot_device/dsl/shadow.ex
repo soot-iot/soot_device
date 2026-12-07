@@ -48,8 +48,10 @@ defmodule SootDevice.Dsl.Shadow do
       base_topic: [
         type: :string,
         doc:
-          "Override the shadow base topic. Defaults to a value derived " <>
-            "from the device's serial."
+          "The shadow base topic (`/desired`, `/delta` and `/reported` are appended). " <>
+            "Defaults to `tenants/_/devices/<serial>/shadow`, a placeholder with a " <>
+            "literal `_` for the tenant: the device knows neither its tenant nor the " <>
+            "backend's topic patterns, so set this to the backend's real topic."
       ],
       qos: [type: {:in, [0, 1, 2]}, default: 1],
       retain: [type: :boolean, default: false]

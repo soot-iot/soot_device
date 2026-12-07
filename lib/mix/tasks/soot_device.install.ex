@@ -457,6 +457,10 @@ if Code.ensure_loaded?(Igniter) do
         port 8883
       end
 
+      # The shadow and command topics default to placeholders,
+      # `tenants/_/devices/<serial>/shadow` and `.../cmd/<name>`. Set
+      # `base_topic` here and `topic:` on each `handle` to the topics your
+      # backend uses for this device.
       shadow do
         on_change :identify, &__MODULE__.handle_identify/2
         report :firmware_version, value: &__MODULE__.firmware_version/0

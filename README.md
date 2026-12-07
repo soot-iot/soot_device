@@ -258,6 +258,27 @@ configuration. For a value only known at runtime, pass
 over the block. Without a host from either place, `shadow` and `commands` are
 not started and a warning says so.
 
+### Topics
+
+The shadow uses `<base_topic>/desired`, `/delta` and `/reported`; a command
+`name` listens on its `topic`. The defaults are
+`tenants/_/devices/<serial>/shadow` and `tenants/_/devices/<serial>/cmd/<name>`,
+with a literal `_` where a tenant would go. They are placeholders: the device
+does not learn its tenant at enrollment, and it does not read topic patterns
+from the contract bundle. Against a backend whose topics are
+`tenants/:tenant_id/devices/:device_id/...` (ash_mqtt's convention, with the
+backend's device id rather than the serial), set them explicitly:
+
+```elixir
+shadow do
+  base_topic "tenants/acme/devices/0190f3c2-.../shadow"
+end
+
+commands do
+  handle :reboot, &MyDevice.handle_reboot/2, topic: "tenants/acme/devices/0190f3c2-.../cmd/reboot"
+end
+```
+
 Every TLS connection the device makes (enrollment, contract, ingest, MQTT)
 verifies the server's certificate chain against the trust PEM and its host
 name; there is no option to relax that.

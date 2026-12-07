@@ -22,8 +22,9 @@ defmodule SootDevice.Dsl.Commands do
       topic: [
         type: :string,
         doc:
-          "Override the command topic. Defaults to a value derived " <>
-            "from the device's serial and the command name."
+          "The topic the command arrives on. Defaults to " <>
+            "`tenants/_/devices/<serial>/cmd/<name>`, a placeholder with a literal `_` " <>
+            "for the tenant; set it to the backend's real topic."
       ]
     ]
   }
