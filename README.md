@@ -6,10 +6,15 @@ framework, on top of
 Built for Nerves: pure Elixir, no NIFs.
 
 One module describes the device. It compiles into a supervision tree that
-enrolls the device, keeps its contract bundle fresh, runs MQTT shadow and
-commands, stores numeric data in [Mobius](https://github.com/mobius-home/mobius),
-uploads telemetry as Arrow, and watches its own health with
-[MobiusSmarts](https://github.com/lawik/mobius_smarts).
+enrolls the device, keeps its contract bundle fresh, runs the MQTT shadow,
+commands and actions the backend declares, stores numeric data in
+[Mobius](https://github.com/mobius-home/mobius), uploads telemetry as Arrow, and
+watches its own health with [MobiusSmarts](https://github.com/lawik/mobius_smarts).
+
+The device module says what the device does, not how the backend is laid out.
+Who the device is (its device id and tenant id) comes from enrollment; where the
+MQTT broker is, and every topic, QoS and payload format, come from the contract
+bundle the backend publishes.
 
 ```elixir
 defmodule MyDevice do
@@ -25,10 +30,6 @@ defmodule MyDevice do
     storage_dir "/data/soot"
   end
 
-  mqtt do
-    host "mqtt.soot.example.com"
-  end
-
   shadow do
     on_change :led, &MyDevice.handle_led/2
     report :firmware_version, value: "1.4.0"
@@ -36,7 +37,7 @@ defmodule MyDevice do
   end
 
   commands do
-    handle :reboot, &MyDevice.handle_reboot/2, payload_format: :empty
+    handle :reboot, &MyDevice.handle_reboot/2
   end
 
   telemetry do
@@ -73,6 +74,12 @@ and where the door switch is handled:
 ```elixir
 :telemetry.execute([:door, :opened], %{count: 1})
 MyDevice.report(:door, %{open: true})
+```
+
+and to call an action the backend serves:
+
+```elixir
+{:ok, config} = MyDevice.call_action(:claim_config, %{slot: 1})
 ```
 
 ## Installation
@@ -228,60 +235,85 @@ active conditions) or `{:error, :not_running}`. Findings are also emitted as
 `[:mobius_smarts, :finding, ...]` telemetry events. Delivering alerts is left
 to the application.
 
-## MQTT, shadow and commands
+## MQTT: shadow, commands and actions
+
+Nothing about MQTT has to be declared. The device connects
+
+* to the broker named in the contract bundle (`broker.json`),
+* with MQTT 5 and the operational certificate it received at enrollment (the
+  key is handed to `:ssl` in memory, never written out),
+* as itself: client id = its device id, username = its tenant id, the two
+  UUIDs the backend assigned at enrollment. The broker checks that pair against
+  the certificate, and the backend's ACLs are written in terms of them, so they
+  are not options.
+
+It verifies the broker's chain and host name and keeps the connection up: it
+reconnects with backoff, subscribes again, publishes the shadow's reported
+state and asks for the desired state again, and reconnects when the enrolled
+certificate is replaced or a new bundle names another broker. It starts even
+if the device is not enrolled or no bundle has arrived yet.
 
 ```elixir
 mqtt do
+  # all optional: overrides of what the contract bundle says
   host "mqtt.soot.example.com"
-  port 8883                         # default
-  # trust_pem_path "/etc/soot/mqtt_ca.pem"   # default: the identity block's
+  port 8884
+  # tls false                               # a broker on a trusted local link
+  # trust_pem_path "/etc/soot/mqtt_ca.pem"  # default: the identity block's
 end
 ```
 
-The device connects with the operational certificate it received at
-enrollment (the key is handed to `:ssl` in memory, never written out),
-verifies the broker's chain and host name, and keeps the connection up: it
-reconnects with backoff, subscribes again, publishes the shadow's reported
-state again, and reconnects with the new certificate when the enrolled one is
-replaced. It starts even if the broker is unreachable or the device is not
-enrolled yet.
+For a value only known at runtime, pass `mqtt: [transport_opts: [host: ...]]`
+when starting the device; it is merged over the block. `mqtt: false` leaves
+MQTT out.
 
 The MQTT client is `emqtt`, an optional dependency of `soot_device_protocol`
 that this library does not pull in, because it brings a NIF (`quicer`, built
 from source with cmake) that a device without MQTT should not have to carry.
-A device that uses the `mqtt` block adds `{:emqtt, "~> 1.16"}` to its own
-deps; without it an error is logged at start and nothing connects.
+A device that uses MQTT adds `{:emqtt, "~> 1.16"}` to its own deps. Without
+it, a device that declares `shadow` or `commands` (or a broker) logs an error
+at start and cannot connect; one that declares none of them runs without MQTT.
 
-The broker's address is not part of the contract bundle, so it is
-configuration. For a value only known at runtime, pass
-`mqtt: [transport_opts: [host: ...]]` when starting the device; it is merged
-over the block. Without a host from either place, `shadow` and `commands` are
-not started and a warning says so.
+### Topics come from the backend
 
-### Topics
+There are no default topics and no topic options. The contract bundle lists
+the backend's commands, actions and shadow with their topic patterns
+(`tenants/:tenant_id/devices/:device_id/...`); the device fills in its own ids
+and uses the declared QoS, retain flags and payload formats.
 
-The shadow uses `<base_topic>/desired`, `/delta` and `/reported`; a command
-`name` listens on its `topic`. The defaults are
-`tenants/_/devices/<serial>/shadow` and `tenants/_/devices/<serial>/cmd/<name>`,
-with a literal `_` where a tenant would go. They are placeholders: the device
-does not learn its tenant at enrollment, and it does not read topic patterns
-from the contract bundle. Against a backend whose topics are
-`tenants/:tenant_id/devices/:device_id/...` (ash_mqtt's convention, with the
-backend's device id rather than the serial), set them explicitly:
+* `commands do handle :reboot, &fun/2 end` — matched by name to a command in
+  the bundle. The handler gets the payload decoded in the command's format and
+  returns `:ok`, `{:reply, term}` or `{:error, reason}`; for a command the
+  backend declares with `reply: true`, the answer (errors included) goes to
+  the request's MQTT 5 response topic in the declared reply format. A handler
+  without a command in the bundle is not subscribed anywhere, and a bundle
+  command without a handler goes unanswered; both are logged as warnings.
+* `shadow do ... end` — subscribes to the shadow's `desired` and `delta`
+  topics, publishes `reported`, and publishes `get` on every (re)connect to be
+  sent the desired state. Keys the backend's shadow does not declare as desired
+  attributes are ignored; a `report` of a key it does not declare as a reported
+  attribute is refused (logged). `resource "MyApp.DeviceShadow"` picks the
+  declaration when the bundle has more than one.
+* `MyDevice.call_action(:name, payload, opts \\ [])` — publishes the request
+  to the action's topic and, for an action with a reply, waits for it on
+  `<topic>/reply/<id>` up to the declared timeout: `{:ok, result}`,
+  `{:error, {:action_failed, error}}`, `{:error, :timeout}`,
+  `{:error, :unknown_action}`.
 
-```elixir
-shadow do
-  base_topic "tenants/acme/devices/0190f3c2-.../shadow"
-end
+When the backend publishes a new bundle, the subscriptions follow it. A format
+the device cannot handle (`cbor` without `{:cbor, "~> 1.0"}` in the deps) is
+refused with an error in the log when the bundle is applied.
 
-commands do
-  handle :reboot, &MyDevice.handle_reboot/2, topic: "tenants/acme/devices/0190f3c2-.../cmd/reboot"
-end
-```
+### Trust
 
 Every TLS connection the device makes (enrollment, contract, ingest, MQTT)
-verifies the server's certificate chain against the trust PEM and its host
-name; there is no option to relax that.
+verifies the server's certificate chain and its host name; there is no option
+to relax that. Trusted are the CA certificates in the `identity` block's
+`trust_pem_path`, always, plus those in the trust chain of the last contract
+bundle the device verified. That is how a backend rotates its CA: a bundle
+signed by a CA the device trusts may introduce another one; a bundle signed by
+anyone else is rejected and changes nothing. Certificate revocation lists are
+not checked. See `SootDeviceProtocol.Trust`.
 
 ## Installer
 
@@ -291,20 +323,23 @@ mix igniter.install soot_device
 
 generates:
 
-* `lib/<app>/device.ex` — a complete device: identity, MQTT, a shadow
-  handler and reports, a `ping` command, and with `--example` (default) the
+* `lib/<app>/device.ex` — a complete device: identity, a shadow handler and
+  reports, a `ping` command, and with `--example` (default) the
   `:cpu`, `:memory` and `:disk` batch streams and the immediate
   `:outdoor_temperature` stream of the backend's example streams, fed by a
   generated `<App>.Telemetry.SystemHealth` sampler module. Mobius and health
   detection run with their defaults.
 * `lib/<app>/soot_device_config.ex` — reads URLs, serial, enrollment token,
-  broker host and storage settings from the application environment and
-  starts the device only on a target (not on the host, unless told to).
+  the MQTT switch (`:mqtt`, off until set; the broker comes from the contract
+  bundle, `:mqtt_host` / `:mqtt_port` override it) and storage settings from
+  the application environment and starts the device only on a target (not on
+  the host, unless told to).
 * tests (`--tests`, default), via `mix soot_device.gen.tests`: a host-side
-  suite that boots the generated device against an in-process backend and
-  checks enrollment, the contract, shadow and commands over MQTT, both kinds
-  of telemetry stream, Mobius and health; and a QEMU integration suite with
-  its helper.
+  suite that boots the generated device against an in-process backend that
+  answers `/enroll` and serves a contract bundle as a real backend does, and
+  checks the enrolled identity, the contract, the MQTT identity and broker,
+  shadow and commands on the bundle's topics, both kinds of telemetry stream,
+  Mobius and health; and a QEMU integration suite with its helper.
 
 `--bootstrap-cert` / `--bootstrap-key` / `--trust-pem` copy the device's
 bootstrap credentials and the backend's CA certificates into

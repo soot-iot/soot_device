@@ -6,7 +6,7 @@ Runs on Nerves: keep it pure Elixir, no NIFs, no heavy dependencies.
 ## Layout
 
 - `lib/soot_device.ex` — `use SootDevice`, plus `report/3`, `measure/3`,
-  `health/1`.
+  `health/1`, `call_action/4`.
 - `lib/soot_device/dsl/` — one module per DSL section (`identity` lives in
   `extension.ex`): `mqtt`, `shadow`, `commands`, `telemetry`, `mobius`,
   `health`.
@@ -34,8 +34,15 @@ Runs on Nerves: keep it pure Elixir, no NIFs, no heavy dependencies.
   against `SootDeviceProtocol.Test.Backend`; CI runs it. `mix test --only
   qemu` does the same in a Nerves project and boots its firmware in QEMU.
 - The QEMU helper has one source, `priv/templates/tests/qemu.ex`.
+- The MQTT contract belongs to the backend. The device's MQTT identity
+  (client id = device id, username = tenant id) comes from enrollment; the
+  broker, topics, QoS, retain flags and payload formats come from the contract
+  bundle. Do not add topic, QoS or client-id options to the DSL, and no default
+  topics: what the bundle does not declare does not run. The `mqtt` block only
+  overrides where to connect.
 - `emqtt` is not a dependency here (it brings the quicer NIF); a device that
-  uses the `mqtt` block adds it.
+  uses MQTT adds it. Tests use the in-memory transport; the real one is tested
+  in `soot_device_protocol` (Mosquitto, and EMQX with ash_mqtt's ACLs).
 - mobius, arrow and mobius_smarts are tracked from GitHub `main`. Read their
   source under `deps/` before relying on an API.
 - Everything CI runs must pass with no warnings: `mix deps.unlock

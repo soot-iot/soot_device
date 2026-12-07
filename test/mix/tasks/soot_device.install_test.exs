@@ -72,6 +72,21 @@ defmodule Mix.Tasks.SootDevice.InstallTest do
       assert diff =~ "telemetry do"
     end
 
+    test "the generated device declares no topics, broker or MQTT identity" do
+      result =
+        test_project(files: %{})
+        |> Igniter.compose_task("soot_device.install", [])
+
+      diff = diff(result, only: "lib/test/device.ex")
+      # (the moduledoc mentions the block; the module has none)
+      refute diff =~ ~r/\|  mqtt do/
+      refute diff =~ "tenants/"
+      refute diff =~ "base_topic"
+      refute diff =~ "client_id"
+      assert diff =~ ~r/handle[ (]:ping, &__MODULE__\.handle_ping\/2/
+      assert diff =~ "contract bundle"
+    end
+
     test "wires :cpu / :memory / :disk telemetry streams under --example (default)" do
       result =
         test_project(files: %{})
@@ -210,6 +225,17 @@ defmodule Mix.Tasks.SootDevice.InstallTest do
       assert diff =~ "operational_storage:"
       assert diff =~ "persistence_dir:"
       assert diff =~ "TEST_CONTRACT_URL"
+    end
+
+    test "seeds the MQTT switch, off by default, and the broker overrides" do
+      result =
+        test_project(files: %{})
+        |> Igniter.compose_task("soot_device.install", [])
+
+      diff = diff(result, only: "config/config.exs")
+      assert diff =~ ~s|mqtt: System.get_env("TEST_MQTT", "false") == "true"|
+      assert diff =~ ~s|mqtt_host: System.get_env("TEST_MQTT_HOST")|
+      assert diff =~ ~s|mqtt_port: System.get_env("TEST_MQTT_PORT")|
     end
 
     test "is idempotent on config.exs" do

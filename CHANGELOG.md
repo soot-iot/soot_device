@@ -4,23 +4,45 @@
 
 Initial public release. Declarative DSL on top of `soot_device_protocol`.
 
+### MQTT identity and topics come from the backend
+
+* The device connects with client id = device id and username = tenant
+  id (from enrollment), to the broker of the contract bundle's
+  `broker.json`. The `mqtt` block only overrides (`host`, `port`,
+  `tls`, `trust_pem_path`, `keepalive`); `client_id` is gone, `tls?` is
+  now `tls`, `port` has no default of its own. A device needs no `mqtt`
+  block.
+* `shadow`, `commands` take topics, QoS, retain flags and payload
+  formats from the bundle (`shadow.json`, `commands.json`). Removed:
+  the `tenants/_/devices/<serial>/...` defaults, `base_topic` / `qos` /
+  `retain` in `shadow`, `topic:` / `payload_format:` / `qos:` on
+  `handle`. New: `resource` in `shadow`. Subscriptions follow every new
+  bundle.
+* `call_action/2,3` on the device module (`SootDevice.call_action/4`)
+  calls an action the backend serves.
+* `identity`'s `subject` is gone: the backend ignores the CSR subject.
+* Trust anchors: the `identity` trust PEM plus the CA certificates of
+  the last verified bundle's trust chain.
+* The installer's generated device, config helper (`:mqtt` switch) and
+  tests follow; the generated tests run against the real bundle shapes
+  and enroll response.
+
 ### Added
 
 * `use SootDevice, contract_url:, enroll_url:, serial:` macro that
   installs the DSL sections via `SootDevice.Extension`.
 * `identity do … end` — bootstrap cert/key paths, persistent storage
-  backend, enrollment-token environment variable, optional CSR
-  subject.
-* `mqtt do … end` — the broker (`host`, `port`, optional trust PEM).
-  The device connects with its enrolled certificate, verifies the
-  broker's chain and host name, reconnects and re-subscribes, so a
-  device with `shadow` / `commands` blocks runs without hand wiring.
-  The `:mqtt` start option is merged over the block.
+  backend, enrollment-token environment variable.
+* `mqtt do … end` — overrides for the broker (`host`, `port`, `tls`,
+  optional trust PEM). The device connects with its enrolled
+  certificate, verifies the broker's chain and host name, reconnects
+  and re-subscribes, so a device with `shadow` / `commands` blocks runs
+  without hand wiring. The `:mqtt` start option is merged over the
+  block.
 * `shadow do … end` — `on_change` handlers and `report` declarations
-  (run by `SootDevice.ShadowReporter`), with optional `base_topic` /
-  `qos` / `retain` overrides.
-* `commands do … end` — `handle` entries that compile into the
-  imperative dispatcher with payload-format hints.
+  (run by `SootDevice.ShadowReporter`).
+* `commands do … end` — `handle` entries, matched by name to the
+  backend's commands.
 * `telemetry do … end` — per stream: `report :batch | :immediate`,
   `metric` bindings of schema fields to Mobius metrics, `constant`
   columns, and a `sample` that `SootDevice.Sampler` runs. Nonsense

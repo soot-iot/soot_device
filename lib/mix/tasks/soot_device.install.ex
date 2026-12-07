@@ -18,12 +18,13 @@ defmodule Mix.Tasks.SootDevice.Install.Docs do
     and wires the device into the application supervision tree.
 
     The generated device is complete: it enrolls with its bootstrap
-    certificate, keeps the contract bundle fresh, connects to the MQTT
-    broker with the enrolled certificate (once a broker host is
-    configured) and runs a shadow handler, shadow reports and a `ping`
-    command over it, uploads telemetry, stores its numeric data in
-    Mobius and watches its own health with MobiusSmarts. The generated
-    tests boot it against an in-process backend to show that.
+    certificate, keeps the contract bundle fresh, connects (once MQTT
+    is switched on) to the broker the bundle names as the device
+    enrollment made it, and runs a shadow handler, shadow reports and a
+    `ping` command on the topics the bundle declares, uploads
+    telemetry, stores its numeric data in Mobius and watches its own
+    health with MobiusSmarts. The generated tests boot it against an
+    in-process backend that serves the real contract to show that.
 
     Use this installer for the declarative DSL on top of
     `soot_device_protocol`. For imperative control over
@@ -284,12 +285,21 @@ if Code.ensure_loaded?(Igniter) do
           |> Keyword.merge(overrides)
         end
 
-        # The broker's address is not in the contract bundle. Without
-        # one, MQTT (and with it shadow and commands) is left out.
+        # With `:mqtt` true (or a `:mqtt_host`) the device connects to
+        # the broker the contract bundle names, as itself: its device
+        # id as client id, its tenant id as username, its operational
+        # certificate. `:mqtt_host` / `:mqtt_port` override the bundle's
+        # address. Otherwise MQTT (and with it shadow, commands and
+        # actions) is left out.
         defp mqtt_opts do
-          case fetch!(:mqtt_host) do
-            nil -> false
-            host -> [transport_opts: [host: host, port: fetch!(:mqtt_port)]]
+          host = fetch!(:mqtt_host)
+
+          if fetch!(:mqtt) or host do
+            port = fetch!(:mqtt_port)
+            port = if is_binary(port), do: String.to_integer(port), else: port
+            [transport_opts: Enum.reject([host: host, port: port], &is_nil(elem(&1, 1)))]
+          else
+            false
           end
         end
 
@@ -419,13 +429,24 @@ if Code.ensure_loaded?(Igniter) do
       What the device does, section by section:
 
         * `identity`: enrolls with the bootstrap certificate and keeps
-          the operational certificate it gets back.
-        * `mqtt`: connects to the broker with that certificate. The
-          broker host comes from the `:mqtt_host` config key; without
-          one there is no MQTT and `shadow` / `commands` do not run.
+          what it gets back: the operational certificate, its device
+          id and its tenant id.
+        * MQTT needs no section: the device connects to the broker the
+          contract bundle names, with its device id as client id, its
+          tenant id as username and that certificate. It is switched
+          on with the `:mqtt` config key; without it `shadow` and
+          `commands` do not run. Add `mqtt do host "..." end` only to
+          override the bundle's broker.
         * `shadow`: applies desired state through `on_change` handlers
-          and publishes the `report` values.
-        * `commands`: answers commands.
+          and publishes the `report` values, on the topics and with
+          the attributes the bundle's shadow declares.
+        * `commands`: answers the backend's commands. A `handle` is
+          matched by name to a command in the bundle, which says where
+          it arrives and in which format it is answered; the backend
+          has to declare `ping` (and a shadow with `identify`,
+          `firmware_version` and `uptime_s`) for these to run.
+        * Actions the backend serves are called with
+          `call_action(:name, payload)`.
         * `telemetry`: streams named after streams the backend
           declares. `report :batch` binds schema fields to Mobius
           metrics and uploads one row per resolution window;
@@ -453,14 +474,8 @@ if Code.ensure_loaded?(Igniter) do
         operational_storage :file_system
       end
 
-      mqtt do
-        port 8883
-      end
-
-      # The shadow and command topics default to placeholders,
-      # `tenants/_/devices/<serial>/shadow` and `.../cmd/<name>`. Set
-      # `base_topic` here and `topic:` on each `handle` to the topics your
-      # backend uses for this device.
+      # Topics, QoS and payload formats of the shadow and the commands
+      # come from the contract bundle; here are only the handlers.
       shadow do
         on_change :identify, &__MODULE__.handle_identify/2
         report :firmware_version, value: &__MODULE__.firmware_version/0
@@ -482,7 +497,10 @@ if Code.ensure_loaded?(Igniter) do
       def handle_identify(value, _meta) when is_boolean(value), do: :ok
       def handle_identify(_value, _meta), do: {:error, :not_a_boolean}
 
-      @doc "Command handler: replies to `ping` with `pong`."
+      @doc \"\"\"
+      Command handler: replies to `ping` with `pong`. The reply is
+      encoded in the format the backend declares for the command.
+      \"\"\"
       def handle_ping(_payload, _meta), do: {:reply, "pong"}
 
       @doc false
@@ -674,11 +692,14 @@ if Code.ensure_loaded?(Igniter) do
       |> set_config(app_name, :enrollment_token, """
       System.get_env("SOOT_ENROLLMENT_TOKEN")\
       """)
+      |> set_config(app_name, :mqtt, """
+      System.get_env("#{env_prefix}_MQTT", "false") == "true"\
+      """)
       |> set_config(app_name, :mqtt_host, """
       System.get_env("#{env_prefix}_MQTT_HOST")\
       """)
       |> set_config(app_name, :mqtt_port, """
-      String.to_integer(System.get_env("#{env_prefix}_MQTT_PORT", "8883"))\
+      System.get_env("#{env_prefix}_MQTT_PORT")\
       """)
       |> set_config(app_name, :serial, """
       System.get_env("#{env_prefix}_SERIAL", "DEV-0000-000001")\
@@ -776,8 +797,8 @@ if Code.ensure_loaded?(Igniter) do
 
       Generated:
         * `lib/#{app_name}/device.ex` — the `SootDevice` DSL module:
-          identity, MQTT, a shadow handler and reports, a `ping`
-          command and telemetry streams. Compile-time URLs are
+          identity, a shadow handler and reports, a `ping` command and
+          telemetry streams. Compile-time URLs are
           placeholders; the runtime values come from `:#{app_name}`
           Application env via `<App>.SootDeviceConfig.device_opts/1`.
         * `lib/#{app_name}/soot_device_config.ex` — config helper.
@@ -786,22 +807,26 @@ if Code.ensure_loaded?(Igniter) do
         * `config/config.exs` seeded with placeholder
           `:#{app_name}, :contract_url` etc., env-overridable via
           `#{env_prefix}_CONTRACT_URL`, `#{env_prefix}_ENROLL_URL`,
-          `#{env_prefix}_SERIAL`, `#{env_prefix}_MQTT_HOST`,
-          `#{env_prefix}_MQTT_PORT`, `#{env_prefix}_PERSISTENCE_DIR`, and
-          `SOOT_ENROLLMENT_TOKEN`.
+          `#{env_prefix}_SERIAL`, `#{env_prefix}_MQTT`,
+          `#{env_prefix}_MQTT_HOST`, `#{env_prefix}_MQTT_PORT`,
+          `#{env_prefix}_PERSISTENCE_DIR`, and `SOOT_ENROLLMENT_TOKEN`.
       #{bootstrap_lines}
       Next steps:
 
         1. Set `#{env_prefix}_CONTRACT_URL` and friends to your Soot
-           backend URLs, `SOOT_ENROLLMENT_TOKEN` to the device's
-           enrollment token, and `#{env_prefix}_MQTT_HOST` to the broker.
-           For MQTT also add `{:emqtt, "~> 1.16"}` to your deps (the
-           client is an optional dependency).
+           backend URLs and `SOOT_ENROLLMENT_TOKEN` to the device's
+           enrollment token. For MQTT set `#{env_prefix}_MQTT=true` and
+           add `{:emqtt, "~> 1.16"}` to your deps (the client is an
+           optional dependency). The broker's address, the device's
+           MQTT identity and every topic come from the backend;
+           `#{env_prefix}_MQTT_HOST` / `_MQTT_PORT` only override the
+           address.
         2. Boot the app on the target. The device supervisor starts
            Mobius, enrolls, fetches the contract, connects to the
-           broker and uploads telemetry. Stream schemas arrive with the
-           contract bundle; nothing is uploaded before, nor before the
-           clock is set.
+           broker and uploads telemetry. Stream schemas and MQTT topics
+           arrive with the contract bundle; nothing is uploaded before,
+           nor before the clock is set. The shadow and the `ping`
+           command run once the backend declares them.
       #{qemu_lines}\
       """)
     end
