@@ -3,7 +3,7 @@ defmodule SootDevice.Dsl.Commands do
 
   defmodule Handle do
     @moduledoc false
-    defstruct [:name, :handler, :payload_format, :qos, :topic, __spark_metadata__: nil]
+    defstruct [:name, :handler, __spark_metadata__: nil]
     @type t :: %__MODULE__{}
   end
 
@@ -12,26 +12,33 @@ defmodule SootDevice.Dsl.Commands do
     target: __MODULE__.Handle,
     args: [:name, :handler],
     schema: [
-      name: [type: :atom, required: true],
-      handler: [type: :any, required: true],
-      payload_format: [
-        type: {:in, [:json, :binary, :empty]},
-        default: :binary
+      name: [
+        type: :atom,
+        required: true,
+        doc: "The command's name, as the backend declares it."
       ],
-      qos: [type: {:in, [0, 1, 2]}, default: 1],
-      topic: [
-        type: :string,
+      handler: [
+        type: :any,
+        required: true,
         doc:
-          "The topic the command arrives on. Defaults to " <>
-            "`tenants/_/devices/<serial>/cmd/<name>`, a placeholder with a literal `_` " <>
-            "for the tenant; set it to the backend's real topic."
+          "`(payload, meta) -> :ok | {:reply, term} | {:error, reason}`. The payload " <>
+            "arrives decoded in the command's declared format; a reply is encoded in " <>
+            "its declared reply format."
       ]
     ]
   }
 
   @section %Spark.Dsl.Section{
     name: :commands,
-    describe: "Command handlers wired into the dispatcher at start.",
+    describe: """
+    Handlers for the commands the backend sends this device, by name.
+
+    Everything else about a command comes from the contract bundle
+    (`commands.json`): its topic, QoS, payload format, and whether and
+    in which format it is answered. A handler whose command the bundle
+    does not list is not subscribed anywhere, and a bundle command
+    without a handler goes unanswered; both are logged as warnings.
+    """,
     entities: [@handle]
   }
 

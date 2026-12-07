@@ -33,10 +33,6 @@ defmodule SootDevice.Dsl.Identity do
       doc:
         "Path to the firmware-burned trust PEM bundle used to validate " <>
           "the backend's TLS chain *before* the first contract refresh."
-    ],
-    subject: [
-      type: :string,
-      doc: "X.509 subject DN used in the CSR submitted to /enroll."
     ]
   ]
 

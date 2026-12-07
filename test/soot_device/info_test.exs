@@ -19,14 +19,14 @@ defmodule SootDevice.InfoTest do
     assert is_function(value, 0)
   end
 
-  test "shadow_options/1 applies defaults" do
-    assert Info.shadow_options(TestDevice) == [base_topic: nil, qos: 1, retain: false]
+  test "shadow_options/1: the shadow resource, when the device names one" do
+    assert Info.shadow_options(TestDevice) == [resource: nil]
   end
 
   test "commands/1 returns every command handler entity" do
     commands = Info.commands(TestDevice)
     assert Enum.map(commands, & &1.name) == [:reboot, :read_config]
-    assert hd(commands).payload_format == :empty
+    assert is_function(hd(commands).handler, 2)
   end
 
   test "streams/1 returns every stream with its report mode, metrics, constants and sampler" do

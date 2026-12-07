@@ -59,32 +59,29 @@ defmodule SootDevice.Info do
       storage_dir: get(device, :identity, :storage_dir, "/data/soot"),
       enrollment_token_env:
         get(device, :identity, :enrollment_token_env, "SOOT_ENROLLMENT_TOKEN"),
-      trust_pem_path: get(device, :identity, :trust_pem_path),
-      subject: get(device, :identity, :subject)
+      trust_pem_path: get(device, :identity, :trust_pem_path)
     ]
   end
 
-  @doc "MQTT section options. `:host` is `nil` when the block does not name a broker."
+  @doc """
+  MQTT section options. `:host`, `:port` and `:tls` are `nil` when the
+  block leaves them to the contract bundle.
+  """
   @spec mqtt_options(device()) :: keyword()
   def mqtt_options(device) do
     [
       host: get(device, :mqtt, :host),
-      port: get(device, :mqtt, :port, 8883),
+      port: get(device, :mqtt, :port),
       trust_pem_path: get(device, :mqtt, :trust_pem_path),
-      client_id: get(device, :mqtt, :client_id),
       keepalive: get(device, :mqtt, :keepalive, 60),
-      tls?: get_nilable(device, :mqtt, :tls?, true)
+      tls: get_nilable(device, :mqtt, :tls, nil)
     ]
   end
 
-  @doc "Shadow section options (qos / retain / base_topic override)."
+  @doc "Shadow section options (`:resource`, the shadow declaration to use)."
   @spec shadow_options(device()) :: keyword()
   def shadow_options(device) do
-    [
-      base_topic: get(device, :shadow, :base_topic),
-      qos: get(device, :shadow, :qos, 1),
-      retain: get(device, :shadow, :retain, false)
-    ]
+    [resource: get(device, :shadow, :resource)]
   end
 
   @doc "Telemetry section options."

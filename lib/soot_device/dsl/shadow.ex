@@ -43,18 +43,22 @@ defmodule SootDevice.Dsl.Shadow do
 
   @section %Spark.Dsl.Section{
     name: :shadow,
-    describe: "Device-shadow handlers and reported-state schedule.",
+    describe: """
+    Device-shadow handlers and reported-state schedule.
+
+    The shadow's topics, QoS, retain flags, payload format and the
+    lists of desired and reported attributes come from the contract
+    bundle (`shadow.json`). Without a shadow in the bundle nothing is
+    synchronised.
+    """,
     schema: [
-      base_topic: [
-        type: :string,
+      resource: [
+        type: {:or, [:string, :atom]},
         doc:
-          "The shadow base topic (`/desired`, `/delta` and `/reported` are appended). " <>
-            "Defaults to `tenants/_/devices/<serial>/shadow`, a placeholder with a " <>
-            "literal `_` for the tenant: the device knows neither its tenant nor the " <>
-            "backend's topic patterns, so set this to the backend's real topic."
-      ],
-      qos: [type: {:in, [0, 1, 2]}, default: 1],
-      retain: [type: :boolean, default: false]
+          "The backend resource whose shadow declaration this device uses " <>
+            "(`\"MyApp.DeviceShadow\"`), for a bundle that declares more than one. " <>
+            "With a single declaration that one is used."
+      ]
     ],
     entities: [@on_change, @report]
   }

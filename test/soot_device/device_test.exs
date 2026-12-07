@@ -3,15 +3,19 @@ defmodule SootDevice.DeviceTest do
   A DSL-declared device run end to end against an in-process backend:
   it enrolls with its bootstrap certificate, the contract bundle
   configures the streams, sampled values travel through Mobius into
-  Arrow batches, immediate rows are uploaded as reported, shadow and
-  commands run over MQTT (the in-memory transport here; the real one is
-  covered in soot_device_protocol against a broker) and MobiusSmarts
-  answers.
+  Arrow batches, immediate rows are uploaded as reported, and
+  MobiusSmarts answers.
+
+  Shadow, commands and actions run over MQTT with nothing about MQTT
+  declared in the device: who it is comes from enrollment, the broker
+  and every topic from the contract bundle. (The in-memory transport
+  here; the real one is covered in soot_device_protocol against
+  Mosquitto and against EMQX with the backend's generated ACLs.)
   """
   use ExUnit.Case, async: false
 
   alias SootDevice.Runtime
-  alias SootDeviceProtocol.{Enrollment, MQTT, Shadow}
+  alias SootDeviceProtocol.{Actions, Commands, Contract, Enrollment, MQTT, Shadow}
   alias SootDeviceProtocol.MQTT.Transport.Test, as: TestTransport
   alias SootDeviceProtocol.Telemetry.Pipeline
   alias SootDeviceProtocol.Test.{Backend, Ingest, PKI, PlugHTTP}
@@ -24,10 +28,6 @@ defmodule SootDevice.DeviceTest do
 
     identity do
       operational_storage(:memory)
-    end
-
-    mqtt do
-      host("mqtt.backend.test")
     end
 
     shadow do
@@ -67,6 +67,8 @@ defmodule SootDevice.DeviceTest do
     def set_led(value, _meta) when value in ["on", "off"], do: :ok
     def set_led(_value, _meta), do: {:error, :unsupported}
     def ping(payload, _meta), do: {:reply, "pong:" <> payload}
+
+    def claim(slot), do: call_action(:claim_config, %{slot: slot})
   end
 
   @environment_schema %{
@@ -97,21 +99,32 @@ defmodule SootDevice.DeviceTest do
 
   setup %{tmp_dir: tmp_dir} do
     ca = PKI.build_ca()
-    bootstrap = PKI.issue(ca, "/CN=bootstrap")
+    bootstrap = PKI.issue(ca, "/CN=E2E-0001")
 
+    # What a backend publishes: the broker, its commands, actions and
+    # shadow (as soot_contracts writes them), and the stream schemas.
     {:ok, backend} =
       Backend.start(
         ca: ca,
         token: "TOKEN",
-        streams: [
-          %{name: "environment", schema: @environment_schema},
-          %{name: "door", schema: @door_schema}
+        bundle: [
+          broker: [host: "mqtt.backend.test"],
+          commands: [%{name: "ping", payload_format: "opaque", reply: true}],
+          actions: [%{name: "claim_config", reply: true}, %{name: "report_fault"}],
+          shadow: [
+            desired_attributes: ["led", "mode"],
+            reported_attributes: ["led", "mode", "firmware_version", "uptime"]
+          ],
+          streams: [
+            %{name: "environment", schema: @environment_schema},
+            %{name: "door", schema: @door_schema}
+          ]
         ]
       )
 
     start_supervised!({
       Device,
-      # the block's host and trust stay; only the transport is swapped
+      # nothing about MQTT but the transport, which stands in for emqtt
       enrollment_token: "TOKEN",
       enrollment: [bootstrap_cert: bootstrap.cert_pem, bootstrap_key: bootstrap.key_pem],
       trust_pems: [ca.cert_pem],
@@ -123,65 +136,149 @@ defmodule SootDevice.DeviceTest do
     })
 
     assert_receive {:test_transport_connected, transport}, 5_000
-    %{ingest: Backend.ingest(backend), backend: backend, ca: ca, mqtt: transport}
+
+    # enrolled, and the contract (with its topics) applied
+    wait_until(fn -> Commands.Dispatcher.list(Runtime.name(Device, :commands)) == ["ping"] end)
+    wait_until(fn -> Shadow.Sync.declaration(Runtime.name(Device, :shadow)) != nil end)
+    wait_until(fn -> Actions.list(Runtime.name(Device, :actions)) != [] end)
+
+    [%{device_id: device_id, tenant_id: tenant_id}] = Backend.devices(backend)
+
+    %{
+      ingest: Backend.ingest(backend),
+      backend: backend,
+      ca: ca,
+      mqtt: transport,
+      base: "tenants/#{tenant_id}/devices/#{device_id}",
+      device_id: device_id,
+      tenant_id: tenant_id
+    }
   end
 
-  test "the device enrolls and MQTT is configured from the mqtt block", ctx do
-    wait_until(fn -> Enrollment.enrolled?(Runtime.name(Device, :enrollment)) end)
-    assert Backend.enrolled(ctx.backend) == ["E2E-0001"]
+  test "the device is who enrollment says, and finds the broker in the contract bundle", ctx do
+    assert [%{serial: "E2E-0001"}] = Backend.devices(ctx.backend)
+    assert ctx.tenant_id == Backend.tenant_id(ctx.backend)
 
     %{transport_opts: opts} = :sys.get_state(Runtime.name(Device, :mqtt))
-    assert opts[:host] == "mqtt.backend.test"
-    assert opts[:port] == 8883
+
+    # the identity the MQTT connection is made with: client id = device
+    # id, username = tenant id, the operational certificate
+    device_id = ctx.device_id
+    tenant_id = ctx.tenant_id
+
+    assert {:ok, %{device_id: ^device_id, tenant_id: ^tenant_id, cert_pem: cert_pem}} =
+             Enrollment.read_identity(opts[:storage])
+
+    assert {:ok, %{device_id: device_id, tenant_id: tenant_id}} ==
+             SootDeviceProtocol.Identity.from_certificate(cert_pem)
+
+    # no broker is configured anywhere in the device...
+    refute Keyword.has_key?(opts, :host)
     assert opts[:trust_pems] == [ctx.ca.cert_pem]
-    # where the emqtt transport reads the enrolled certificate from
-    assert {:ok, %{device_id: "E2E-0001"}} = Enrollment.read_identity(opts[:storage])
+
+    # ...the emqtt transport takes it from broker.json
+    assert {:ok, %{host: "mqtt.backend.test", port: 8883, tls: true}} =
+             MQTT.Transport.EMQTT.endpoint(opts)
   end
 
-  test "shadow changes and commands arrive over MQTT", ctx do
-    base = "tenants/_/devices/E2E-0001"
+  test "shadow changes and commands arrive on the bundle's topics", ctx do
+    base = ctx.base
 
-    assert MapSet.subset?(
+    assert TestTransport.subscriptions(ctx.mqtt) ==
              MapSet.new([
                base <> "/shadow/desired",
                base <> "/shadow/delta",
-               base <> "/cmd/ping"
-             ]),
-             TestTransport.subscriptions(ctx.mqtt)
-           )
+               base <> "/cmd/ping",
+               base <> "/actions/claim_config/reply/+"
+             ])
+
+    # on connect the device asked for the desired state
+    assert Enum.any?(TestTransport.published(ctx.mqtt), &(&1.topic == base <> "/shadow/get"))
 
     TestTransport.deliver(
       ctx.mqtt,
-      MQTT.Message.new(base <> "/shadow/desired", ~s({"led":"on","mode":"purple"}))
+      MQTT.Message.new(base <> "/shadow/desired", ~s({"led":"on","mode":"purple","debug":1}))
     )
 
     shadow = Runtime.name(Device, :shadow)
     wait_until(fn -> Shadow.Sync.current(shadow)["led"] == "on" end)
+    # not a declared desired attribute
+    refute Map.has_key?(Shadow.Sync.current(shadow), "debug")
 
     TestTransport.deliver(ctx.mqtt, MQTT.Message.new(base <> "/shadow/delta", ~s({"led":"dim"})))
+
+    reply_topic = base <> "/cmd/ping/reply/1"
 
     TestTransport.deliver(
       ctx.mqtt,
       MQTT.Message.new(base <> "/cmd/ping", "1",
-        response_topic: "replies/1",
+        response_topic: reply_topic,
         correlation_data: "c"
       )
     )
 
     wait_until(fn ->
-      Enum.any?(TestTransport.published(ctx.mqtt), &(&1.topic == "replies/1"))
+      Enum.any?(TestTransport.published(ctx.mqtt), &(&1.topic == reply_topic))
     end)
 
     assert %MQTT.Message{payload: "pong:1", correlation_data: "c"} =
-             Enum.find(TestTransport.published(ctx.mqtt), &(&1.topic == "replies/1"))
+             Enum.find(TestTransport.published(ctx.mqtt), &(&1.topic == reply_topic))
 
     # the handler refused "dim"
     assert Shadow.Sync.current(shadow)["led"] == "on"
 
     assert Enum.any?(TestTransport.published(ctx.mqtt), fn message ->
-             message.topic == base <> "/shadow/reported" and
-               match?(%{"led" => "on"}, Jason.decode!(message.payload))
+             message.topic == base <> "/shadow/reported" and message.retain and
+               match?(%{"led" => "on", "mode" => "purple"}, Jason.decode!(message.payload))
            end)
+  end
+
+  test "call_action/2 calls an action the backend serves", ctx do
+    topic = ctx.base <> "/actions/claim_config"
+    call = Task.async(fn -> Device.claim(3) end)
+
+    wait_until(fn -> Enum.any?(TestTransport.published(ctx.mqtt), &(&1.topic == topic)) end)
+    request = Enum.find(TestTransport.published(ctx.mqtt), &(&1.topic == topic))
+
+    assert Jason.decode!(request.payload) == %{"slot" => 3}
+    assert request.response_topic == topic <> "/reply/" <> request.correlation_data
+
+    # what AshMqtt.Runtime.Listener answers
+    TestTransport.deliver(
+      ctx.mqtt,
+      MQTT.Message.new(request.response_topic, ~s({"ok":true,"result":{"config":"cfg-3"}}),
+        correlation_data: request.correlation_data
+      )
+    )
+
+    assert {:ok, %{"config" => "cfg-3"}} = Task.await(call)
+
+    assert :ok = Device.call_action(:report_fault, %{code: 7})
+    assert {:error, :unknown_action} = Device.call_action(:nope)
+    assert {:error, :timeout} = Device.call_action(:claim_config, %{slot: 1}, timeout: 50)
+
+    # a device that is not running has no actions
+    assert {:error, :not_running} = SootDevice.call_action(SootDevice.Test.TestDevice, :x)
+  end
+
+  test "a new contract bundle moves the subscriptions", ctx do
+    Backend.put_bundle(ctx.backend,
+      commands: [%{name: "ping", topic: "t/:tenant_id/d/:device_id/ping"}],
+      actions: []
+    )
+
+    assert {:ok, :updated} = Contract.Refresh.refresh(Runtime.name(Device, :contract))
+
+    wait_until(fn ->
+      TestTransport.subscriptions(ctx.mqtt) ==
+        MapSet.new([
+          ctx.base <> "/shadow/desired",
+          ctx.base <> "/shadow/delta",
+          "t/#{ctx.tenant_id}/d/#{ctx.device_id}/ping"
+        ])
+    end)
+
+    assert {:error, :unknown_action} = Device.call_action(:claim_config, %{slot: 1})
   end
 
   defp rows(ingest, stream) do

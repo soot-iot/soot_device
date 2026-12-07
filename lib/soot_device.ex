@@ -6,9 +6,10 @@ defmodule SootDevice do
   ..., serial: ...` describes a device in seven sections:
 
     * `identity`  — bootstrap credentials and where state is persisted.
-    * `mqtt`      — the broker shadow and commands run over.
+    * `mqtt`      — overrides for the MQTT connection shadow, commands
+      and actions run over.
     * `shadow`    — handlers for desired state, and reported values.
-    * `commands`  — command handlers.
+    * `commands`  — handlers for the commands the backend sends.
     * `telemetry` — the streams the device feeds, and for each whether
       it is batched or reported immediately.
     * `mobius`    — the Mobius instance holding the device's numeric
@@ -83,6 +84,37 @@ defmodule SootDevice do
   Nothing is uploaded until the clock is synchronised; see the `mobius`
   block's `clock` option for what happens to data recorded before.
 
+  ## MQTT: identity and topics come from the backend
+
+  At enrollment the backend tells the device who it is (a device id and
+  a tenant id) and the contract bundle tells it the rest: where the
+  broker is, the topic, QoS and payload format of every command, action
+  and shadow. The device connects with its device id as MQTT client id,
+  its tenant id as username and its operational certificate, and fills
+  the `:tenant_id` / `:device_id` placeholders of the bundle's topics
+  with its own ids. None of this is declared in the device module:
+
+      shadow do
+        on_change :led, &MyDevice.set_led/2
+        report :uptime_s, value: &MyDevice.uptime_s/0, every: {1, :minute}
+      end
+
+      commands do
+        handle :reboot, &MyDevice.reboot/2
+      end
+
+  A `handle` is matched by name to a command in the bundle; shadow keys
+  are checked against the attributes the bundle declares. What the
+  bundle does not declare has no topic and does not run (a warning names
+  each handler that is left without a command). When the backend
+  publishes a new bundle the subscriptions follow it.
+
+  The backend's actions need no declaration either:
+
+      {:ok, config} = MyDevice.call_action(:claim_config, %{slot: 1})
+
+  MQTT needs `{:emqtt, "~> 1.16"}` in the application's deps.
+
   ## Generated functions
 
   The using module gets `child_spec/1`, `child_specs/1` and
@@ -91,6 +123,8 @@ defmodule SootDevice do
     * `report(stream, row)` — `SootDevice.report/3`.
     * `measure(stream, measurements)` — `SootDevice.measure/3`.
     * `health()` — `SootDevice.health/1`.
+    * `call_action(name, payload \\\\ %{}, opts \\\\ [])` —
+      `SootDevice.call_action/4`.
   """
 
   use Spark.Dsl,
@@ -133,11 +167,16 @@ defmodule SootDevice do
       @doc "This device's health status. See `SootDevice.health/1`."
       def health, do: SootDevice.health(__MODULE__)
 
+      @doc "Call an action the backend serves over MQTT. See `SootDevice.call_action/4`."
+      def call_action(name, payload \\ %{}, opts \\ []),
+        do: SootDevice.call_action(__MODULE__, name, payload, opts)
+
       defoverridable child_spec: 1, child_specs: 1, start_link: 1
     end
   end
 
   alias SootDevice.{Info, Runtime, Sampler}
+  alias SootDeviceProtocol.Actions
   alias SootDeviceProtocol.Telemetry.Pipeline
 
   @doc """
@@ -195,6 +234,31 @@ defmodule SootDevice do
     {:ok, MobiusSmarts.status(Runtime.name(device, :health))}
   rescue
     ArgumentError -> {:error, :not_running}
+  end
+
+  @doc """
+  Call the action `name` that the backend serves over MQTT, as listed in
+  the contract bundle's `actions.json`
+  (`SootDeviceProtocol.Actions.call/4`).
+
+  `payload` is encoded in the action's declared format (a map for `json`
+  and `cbor`). For an action with a reply this waits for it, up to the
+  action's declared timeout (`timeout:` in `opts` overrides it), and
+  returns `{:ok, result}`; an action without a reply returns `:ok` once
+  the broker has the request.
+
+  Errors: `{:error, :unknown_action}` (the bundle lists no such action,
+  or has not arrived yet), `{:error, :not_enrolled}`,
+  `{:error, :not_connected}`, `{:error, :timeout}`,
+  `{:error, {:action_failed, error}}` with the backend's error map, and
+  `{:error, :not_running}` when the device runs without MQTT.
+  """
+  @spec call_action(module(), atom() | String.t(), term(), keyword()) ::
+          :ok | {:ok, term()} | {:error, term()}
+  def call_action(device, name, payload \\ %{}, opts \\ []) do
+    Actions.call(Runtime.name(device, :actions), name, payload, opts)
+  catch
+    :exit, {:noproc, _} -> {:error, :not_running}
   end
 
   defp fetch_stream(device, name) do

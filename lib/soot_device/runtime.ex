@@ -6,18 +6,33 @@ defmodule SootDevice.Runtime do
 
       ├─ Mobius                       (unless `mobius do start? false end`)
       ├─ SootDeviceProtocol.Enrollment
-      ├─ SootDeviceProtocol.MQTT.Client      (with an `mqtt` host)
+      ├─ SootDeviceProtocol.MQTT.Client      (unless MQTT is off, see `:mqtt`)
       ├─ SootDeviceProtocol.Contract.Refresh
       ├─ SootDeviceProtocol.Shadow.Sync      (with MQTT and a `shadow` block)
       ├─ SootDeviceProtocol.Commands.Dispatcher  (with MQTT and `commands`)
+      ├─ SootDeviceProtocol.Actions          (with MQTT)
       ├─ SootDeviceProtocol.Telemetry.Pipeline   (with `telemetry` streams)
       ├─ SootDevice.ShadowReporter    (for shadow `report` declarations)
       ├─ SootDevice.Sampler           (one per `sample`, one for self-metrics)
       └─ MobiusSmarts                 (unless `health do enabled? false end`)
 
   The protocol components come from
-  `SootDeviceProtocol.Supervisor.children/1`, which also wires contract
-  refresh and the telemetry pipeline to each other.
+  `SootDeviceProtocol.Supervisor.children/1`, which also hands every new
+  contract bundle to the pipeline, the shadow, the command dispatcher
+  and the action caller, and tells them when enrollment has completed.
+
+  ## MQTT
+
+  The MQTT client connects as the enrolled device (client id = device
+  id, username = tenant id, the operational certificate) to the broker
+  the contract bundle names; the `mqtt` block and the `:mqtt` start
+  option override the address. Shadow, commands and actions take their
+  topics from the bundle and the device's identity. So a device needs
+  no MQTT configuration at all, only the `:emqtt` dependency
+  (`{:emqtt, "~> 1.16"}` in the application's deps). Without it (and
+  without a `:transport` of the caller's own) a device that declares
+  no shadow, no commands and no broker runs without MQTT; one that does
+  logs an error and cannot connect.
 
   ## Options
 
@@ -40,9 +55,8 @@ defmodule SootDevice.Runtime do
       the `mqtt` block (its `:transport_opts` are merged too), for
       values only known at runtime:
       `mqtt: [transport_opts: [host: System.fetch_env!("MQTT_HOST")]]`.
-      `false` leaves MQTT out. With no broker host from either place
-      there is no MQTT connection, and shadow and commands are not
-      started (a warning says so).
+      `false` leaves MQTT out; shadow, commands and actions are then
+      not started (a warning says so if the device declares any).
     * `:mobius` — keyword merged over the `mobius` block (for example
       `[persistence_dir: ..., instance: ...]`).
     * `:health` — `false` to leave MobiusSmarts out.
@@ -51,6 +65,8 @@ defmodule SootDevice.Runtime do
       talks HTTP.
     * `:enrollment`, `:contract_refresh`, `:telemetry` — keywords merged
       over the generated options of that component.
+    * `:auto_enroll`, `:auto_refresh`, `:contract_interval_ms` — passed
+      to enrollment and contract refresh.
     * `:name` — the supervisor's name (default: the device module).
   """
 
@@ -102,7 +118,7 @@ defmodule SootDevice.Runtime do
     mobius = mobius_options(device, opts)
 
     trust_pems = read_trust_pems(identity, opts)
-    mqtt = mqtt_client_opts(device, opts, trust_pems)
+    mqtt = device |> mqtt_client_opts(opts, trust_pems) |> usable_mqtt(device, opts)
 
     ctx = %{
       device: device,
@@ -279,6 +295,7 @@ defmodule SootDevice.Runtime do
       contract_refresh: contract_opts(ctx),
       shadow: shadow_opts(ctx),
       commands: commands_opts(ctx),
+      actions: actions_opts(ctx),
       telemetry: telemetry_opts(ctx)
     ]
     |> SootDeviceProtocol.Supervisor.children()
@@ -292,7 +309,6 @@ defmodule SootDevice.Runtime do
       bootstrap_cert: pem(ctx.opts, :bootstrap_cert, ctx.identity[:bootstrap_cert_path]),
       bootstrap_key: pem(ctx.opts, :bootstrap_key, ctx.identity[:bootstrap_key_path]),
       trust_pems: ctx.trust_pems,
-      subject: ctx.identity[:subject] || "/CN=#{ctx.serial}",
       auto_enroll: Keyword.get(ctx.opts, :auto_enroll, true),
       name: name(ctx.device, :enrollment)
     ]
@@ -301,59 +317,65 @@ defmodule SootDevice.Runtime do
   end
 
   defp mqtt_opts(%{mqtt?: false}), do: nil
-
-  defp mqtt_opts(ctx) do
-    if not Keyword.has_key?(ctx.mqtt, :transport) and not Code.ensure_loaded?(:emqtt) do
-      Logger.error(
-        "#{inspect(ctx.device)} is configured for MQTT but the :emqtt client is not " <>
-          "available; add {:emqtt, \"~> 1.16\"} to the application's deps. " <>
-          "Shadow and commands will not connect until then."
-      )
-    end
-
-    Keyword.put_new(ctx.mqtt, :name, name(ctx.device, :mqtt))
-  end
+  defp mqtt_opts(ctx), do: Keyword.put_new(ctx.mqtt, :name, name(ctx.device, :mqtt))
 
   # Client options from the `mqtt` block, with the `:mqtt` start option
-  # merged over them. `nil` when there is no broker to connect to.
+  # merged over them. `nil` when MQTT is switched off. Host, port and
+  # TLS are only passed on when declared: what is left out comes from
+  # the contract bundle.
   defp mqtt_client_opts(device, opts, trust_pems) do
     declared = Info.mqtt_options(device)
-    given = Keyword.get(opts, :mqtt)
 
     transport_opts =
-      [
-        host: declared[:host],
-        port: declared[:port],
-        keepalive: declared[:keepalive],
-        trust_pems: mqtt_trust_pems(declared, trust_pems)
-      ]
-      |> put_present(:client_id, declared[:client_id])
-      |> Keyword.merge(if declared[:tls?], do: [], else: [tls: false])
+      [keepalive: declared[:keepalive], trust_pems: mqtt_trust_pems(declared, trust_pems)]
+      |> put_present(:host, declared[:host])
+      |> put_present(:port, declared[:port])
+      |> Keyword.merge(if is_boolean(declared[:tls]), do: [tls: declared[:tls]], else: [])
 
-    cond do
-      given == false ->
+    case Keyword.get(opts, :mqtt) do
+      false ->
         nil
 
-      is_list(given) ->
-        merged =
-          Keyword.merge([transport_opts: transport_opts], given, fn
-            :transport_opts, base, override -> Keyword.merge(base, override)
-            _key, _base, override -> override
-          end)
+      given when is_list(given) ->
+        Keyword.merge([transport_opts: transport_opts], given, fn
+          :transport_opts, base, override -> Keyword.merge(base, override)
+          _key, _base, override -> override
+        end)
 
-        if connectable?(merged), do: merged
-
-      declared[:host] ->
+      nil ->
         [transport_opts: transport_opts]
+    end
+  end
+
+  # The default transport needs the optional :emqtt dependency. A
+  # transport of the caller's own (the test transport) does not. Without
+  # either, a device that asks for nothing over MQTT runs without it.
+  defp usable_mqtt(nil, _device, _opts), do: nil
+
+  defp usable_mqtt(mqtt, device, opts) do
+    cond do
+      Keyword.has_key?(mqtt, :transport) or Code.ensure_loaded?(:emqtt) ->
+        mqtt
+
+      wants_mqtt?(device, opts) ->
+        Logger.error(
+          "#{inspect(device)} is set up for MQTT but the :emqtt client is not " <>
+            "available; add {:emqtt, \"~> 1.16\"} to the application's deps. " <>
+            "Shadow, commands and actions will not connect until then."
+        )
+
+        mqtt
 
       true ->
         nil
     end
   end
 
-  # A transport of the caller's own (the test transport) needs no host.
-  defp connectable?(mqtt),
-    do: Keyword.has_key?(mqtt, :transport) or is_binary(mqtt[:transport_opts][:host])
+  defp wants_mqtt?(device, opts) do
+    Info.shadow_handlers(device) != %{} or Info.shadow_reports(device) != [] or
+      Info.commands(device) != [] or is_binary(Info.mqtt_options(device)[:host]) or
+      is_list(Keyword.get(opts, :mqtt))
+  end
 
   defp mqtt_trust_pems(declared, trust_pems) do
     case declared[:trust_pem_path] do
@@ -377,26 +399,24 @@ defmodule SootDevice.Runtime do
   defp shadow_opts(ctx) do
     handlers = Info.shadow_handlers(ctx.device)
     reports = Info.shadow_reports(ctx.device)
-    options = Info.shadow_options(ctx.device)
-    declared? = handlers != %{} or reports != [] or options[:base_topic] != nil
 
     cond do
-      not declared? ->
+      handlers == %{} and reports == [] ->
         nil
 
       not ctx.mqtt? ->
-        warn_no_mqtt(ctx.device, "shadow")
+        warn_no_mqtt(ctx, "shadow")
         nil
 
       true ->
+        # Topics, QoS, retain and the attribute lists come from the
+        # contract bundle.
         [
-          base_topic: options[:base_topic] || "tenants/_/devices/#{ctx.serial}/shadow",
           mqtt_client: name(ctx.device, :mqtt),
           handlers: handlers,
-          qos: options[:qos],
-          retain: options[:retain],
           name: name(ctx.device, :shadow)
         ]
+        |> put_present(:resource, Info.shadow_options(ctx.device)[:resource])
     end
   end
 
@@ -408,33 +428,30 @@ defmodule SootDevice.Runtime do
         nil
 
       not ctx.mqtt? ->
-        warn_no_mqtt(ctx.device, "commands")
+        warn_no_mqtt(ctx, "commands")
         nil
 
       true ->
-        mapped =
-          Enum.map(commands, fn cmd ->
-            %{
-              name: Atom.to_string(cmd.name),
-              topic: cmd.topic || "tenants/_/devices/#{ctx.serial}/cmd/#{cmd.name}",
-              payload_format: cmd.payload_format,
-              qos: cmd.qos,
-              handler: cmd.handler
-            }
-          end)
-
+        # Matched by name to the commands of the contract bundle, which
+        # says where each arrives and how it is answered.
         [
           mqtt_client: name(ctx.device, :mqtt),
-          commands: mapped,
+          handlers: Map.new(commands, &{Atom.to_string(&1.name), &1.handler}),
           name: name(ctx.device, :commands)
         ]
     end
   end
 
-  defp warn_no_mqtt(device, what) do
+  # The backend's actions are in the contract bundle; nothing to declare.
+  defp actions_opts(%{mqtt?: false}), do: nil
+
+  defp actions_opts(ctx),
+    do: [mqtt_client: name(ctx.device, :mqtt), name: name(ctx.device, :actions)]
+
+  defp warn_no_mqtt(ctx, what) do
     Logger.warning(
-      "#{inspect(device)} declares #{what} but has no MQTT broker " <>
-        "(`mqtt do host ... end` or the :mqtt start option); #{what} will not run"
+      "#{inspect(ctx.device)} declares #{what} but MQTT is switched off " <>
+        "(the :mqtt start option is false); #{what} will not run"
     )
   end
 

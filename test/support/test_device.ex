@@ -17,8 +17,8 @@ defmodule SootDevice.Test.TestDevice do
   end
 
   commands do
-    handle(:reboot, &__MODULE__.handle_reboot/2, payload_format: :empty)
-    handle(:read_config, &__MODULE__.handle_read_config/2, payload_format: :json)
+    handle(:reboot, &__MODULE__.handle_reboot/2)
+    handle(:read_config, &__MODULE__.handle_read_config/2)
   end
 
   telemetry do
@@ -51,7 +51,7 @@ defmodule SootDevice.Test.TestDevice do
   def handle_led(_value, _meta), do: :ok
   def handle_sample_rate(_value, _meta), do: :ok
   def handle_reboot(_payload, _meta), do: :ok
-  def handle_read_config(_payload, _meta), do: {:reply, "{}"}
+  def handle_read_config(_payload, _meta), do: {:reply, %{}}
   def read_environment, do: %{temperature_c: 21.5, humidity: 40}
   def read_uptime, do: 42
 end
