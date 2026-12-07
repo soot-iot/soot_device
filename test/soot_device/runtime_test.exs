@@ -5,14 +5,24 @@ defmodule SootDevice.RuntimeTest do
 
   alias SootDevice.{Runtime, Sampler, SelfMetrics, ShadowReporter}
   alias SootDevice.Test.TestDevice
-  alias SootDeviceProtocol.{Actions, Commands, Contract, Enrollment, MQTT, Shadow}
+  alias SootDeviceProtocol.{Actions, Commands, Contract, Enrollment, MQTT, Shadow, Topics}
   alias SootDeviceProtocol.MQTT.Transport.Test, as: TestTransport
   alias SootDeviceProtocol.Telemetry.Pipeline
 
   @mqtt [mqtt: [transport: TestTransport, transport_opts: []]]
 
   defp specs(extra \\ []),
-    do: Runtime.child_specs(TestDevice, [enrollment_token: "TOKEN"] ++ extra)
+    do: Runtime.child_specs(TestDevice, with_transport([enrollment_token: "TOKEN"] ++ extra))
+
+  # :emqtt is not a dependency of this project, and a device that wants
+  # MQTT does not start without a client. The test transport stands in.
+  defp with_transport(opts) do
+    case Keyword.get(opts, :mqtt) do
+      false -> opts
+      nil -> Keyword.put(opts, :mqtt, transport: TestTransport)
+      given -> Keyword.put(opts, :mqtt, Keyword.put_new(given, :transport, TestTransport))
+    end
+  end
 
   defp ids(specs), do: Enum.map(specs, & &1.id)
 
@@ -36,6 +46,7 @@ defmodule SootDevice.RuntimeTest do
              Shadow.Sync,
              Commands.Dispatcher,
              Actions,
+             Topics,
              Pipeline,
              ShadowReporter,
              {Sampler, :environment},
@@ -97,16 +108,83 @@ defmodule SootDevice.RuntimeTest do
              reporter[:reports]
   end
 
-  test "a device that declares shadow or commands needs the :emqtt client" do
-    # :emqtt is not a dependency of this project
-    refute Code.ensure_loaded?(:emqtt)
+  describe "without the :emqtt client" do
+    setup do
+      # :emqtt is not a dependency of this project
+      refute Code.ensure_loaded?(:emqtt)
+      :ok
+    end
 
-    log =
-      capture_log(fn ->
-        assert MQTT.Client in ids(specs())
-      end)
+    test "a device that declares shadow or commands does not start, and says what to add" do
+      error =
+        assert_raise ArgumentError, fn ->
+          Runtime.child_specs(TestDevice, enrollment_token: "TOKEN")
+        end
 
-    assert log =~ "is set up for MQTT but the :emqtt client is not available"
+      assert error.message =~ "SootDevice.Test.TestDevice needs MQTT (it declares a shadow)"
+      assert error.message =~ "the :emqtt client is not available"
+      assert error.message =~ ~s({:emqtt, "~> 1.16"})
+      assert error.message =~ "mqtt: false"
+
+      # the same when it is started, also under the application's supervisor
+      assert_raise ArgumentError, ~r/\{:emqtt, "~> 1.16"\}/, fn ->
+        TestDevice.start_link(enrollment_token: "TOKEN", name: :no_emqtt_device)
+      end
+
+      Process.flag(:trap_exit, true)
+
+      assert {:error,
+              {:shutdown,
+               {:failed_to_start_child, TestDevice,
+                {:EXIT, {%ArgumentError{message: message}, _stack}}}}} =
+               Supervisor.start_link([{TestDevice, enrollment_token: "TOKEN"}],
+                 strategy: :one_for_one
+               )
+
+      assert message =~ ~s({:emqtt, "~> 1.16"})
+    end
+
+    test "a device that only declares topic handlers does not start either" do
+      code = """
+      defmodule SootDevice.RuntimeTest.TopicsOnly do
+        use SootDevice, contract_url: "https://x/c", enroll_url: "https://x/e", serial: "T-2"
+
+        identity do
+          operational_storage :memory
+        end
+
+        topics do
+          on_message :notices, fn _payload, _meta -> :ok end
+        end
+      end
+      """
+
+      [{module, _}] = Code.compile_string(code)
+      opts = [enrollment_token: "T", trust_pems: ["CA"]]
+
+      assert_raise ArgumentError,
+                   ~r/declares topic handlers.*:emqtt client is not available/s,
+                   fn ->
+                     Runtime.child_specs(module, opts)
+                   end
+
+      # a transport of the caller's own will do
+      specs = Runtime.child_specs(module, opts ++ @mqtt)
+      topics = opts_of(specs, Topics)
+      assert Map.keys(topics[:handlers]) == ["notices"]
+      assert topics[:name] == Runtime.name(module, :topics)
+      assert topics[:mqtt_client] == Runtime.name(module, :mqtt)
+
+      # and so will running without MQTT on purpose
+      log =
+        capture_log(fn ->
+          specs = Runtime.child_specs(module, opts ++ [mqtt: false])
+          refute MQTT.Client in ids(specs)
+          refute Topics in ids(specs)
+        end)
+
+      assert log =~ "declares topic handlers but MQTT is switched off"
+    end
   end
 
   test "a device that asks for nothing over MQTT runs without it when :emqtt is missing" do
@@ -228,7 +306,7 @@ defmodule SootDevice.RuntimeTest do
     assert args[:database].second_capacity == 90
     assert args[:database].minute_capacity == 30
 
-    %{start: {Mobius, :start_link, [args]}} = hd(Runtime.child_specs(TestDevice, []))
+    %{start: {Mobius, :start_link, [args]}} = hd(specs())
     assert args[:database].second_capacity == 120
   end
 
@@ -311,7 +389,11 @@ defmodule SootDevice.RuntimeTest do
     end
 
     defp broker_specs(extra \\ []),
-      do: Runtime.child_specs(Broker, [enrollment_token: "T", trust_pems: ["CA"]] ++ extra)
+      do:
+        Runtime.child_specs(
+          Broker,
+          with_transport([enrollment_token: "T", trust_pems: ["CA"]] ++ extra)
+        )
 
     test "the mqtt block overrides the bundle's broker; trust is the identity block's" do
       {specs, _log} = with_log(fn -> broker_specs() end)
@@ -319,7 +401,6 @@ defmodule SootDevice.RuntimeTest do
 
       mqtt = opts_of(specs, MQTT.Client)
       assert mqtt[:name] == Runtime.name(Broker, :mqtt)
-      refute Keyword.has_key?(mqtt, :transport)
 
       assert mqtt[:transport_opts]
              |> Keyword.drop([:trust_pems, :storage])
@@ -372,7 +453,10 @@ defmodule SootDevice.RuntimeTest do
 
       {specs, _log} =
         with_log(fn ->
-          Runtime.child_specs(module, enrollment_token: "T", trust_pems: ["BACKEND-CA"])
+          Runtime.child_specs(
+            module,
+            with_transport(enrollment_token: "T", trust_pems: ["BACKEND-CA"])
+          )
         end)
 
       mqtt = opts_of(specs, MQTT.Client)

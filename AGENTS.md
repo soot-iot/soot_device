@@ -6,10 +6,10 @@ Runs on Nerves: keep it pure Elixir, no NIFs, no heavy dependencies.
 ## Layout
 
 - `lib/soot_device.ex` — `use SootDevice`, plus `report/3`, `measure/3`,
-  `health/1`, `call_action/4`.
+  `health/1`, `call_action/4`, `publish/4`, `subscribe/3`, `unsubscribe/2`.
 - `lib/soot_device/dsl/` — one module per DSL section (`identity` lives in
-  `extension.ex`): `mqtt`, `shadow`, `commands`, `telemetry`, `mobius`,
-  `health`.
+  `extension.ex`): `mqtt`, `shadow`, `commands`, `topics`, `telemetry`,
+  `mobius`, `health`.
 - `lib/soot_device/transformers/` — compile-time validation of the
   `telemetry` and `health` blocks (hard errors).
 - `lib/soot_device/runtime.ex` — turns a device module into child specs.
@@ -41,7 +41,10 @@ Runs on Nerves: keep it pure Elixir, no NIFs, no heavy dependencies.
   topics: what the bundle does not declare does not run. The `mqtt` block only
   overrides where to connect.
 - `emqtt` is not a dependency here (it brings the quicer NIF); a device that
-  uses MQTT adds it. Tests use the in-memory transport; the real one is tested
+  uses MQTT adds it, and one that declares a shadow, commands, topic handlers
+  or a broker does not start without it (`Runtime.usable_mqtt/3` raises; the
+  check is at start, not compile time, because a transport of the caller's own
+  is a start option). Tests use the in-memory transport; the real one is tested
   in `soot_device_protocol` (Mosquitto, and EMQX with ash_mqtt's ACLs).
 - mobius, arrow and mobius_smarts are tracked from GitHub `main`. Read their
   source under `deps/` before relying on an API.

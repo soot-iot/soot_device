@@ -4,6 +4,26 @@
 
 Initial public release. Declarative DSL on top of `soot_device_protocol`.
 
+### Plain topics; no silent start without an MQTT client
+
+* New `topics` section (`on_message :name, &handler/2`) and
+  `publish/2,3`, `subscribe/2`, `unsubscribe/1` on the device module
+  (`SootDevice.publish/4`, `subscribe/3`, `unsubscribe/2`) for the
+  `topic` declarations of the contract bundle's `topics.json`, by
+  their `as` name, in the declared direction, with the declared QoS,
+  retain flag and payload format. Names the bundle does not list are
+  refused (`SootDeviceProtocol.Topics`).
+* A device that declares a shadow, commands, topic handlers or a broker
+  no longer starts when the `:emqtt` client is missing (it used to log
+  an error and stay disconnected): `child_specs/2` / `start_link/2`
+  raise an `ArgumentError` that says to add `{:emqtt, "~> 1.16"}`.
+  `mqtt: false` runs it without MQTT; `mqtt: [transport: Mod]` uses
+  another client.
+* Contract refresh and telemetry upload wait for enrollment (no request
+  without an operational certificate), and the HTTP client never reuses
+  a TLS connection across a change of client certificate; see
+  soot_device_protocol.
+
 ### MQTT identity and topics come from the backend
 
 * The device connects with client id = device id and username = tenant

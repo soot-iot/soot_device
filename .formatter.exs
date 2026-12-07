@@ -32,6 +32,8 @@ spark_locals_without_parens = [
   minutes: 1,
   name: 1,
   novelty: 1,
+  on_message: 2,
+  on_message: 3,
   on_change: 2,
   on_change: 3,
   operational_storage: 1,

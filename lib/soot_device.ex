@@ -3,13 +3,14 @@ defmodule SootDevice do
   Declarative device definition on top of `soot_device_protocol`.
 
   A module that does `use SootDevice, contract_url: ..., enroll_url:
-  ..., serial: ...` describes a device in seven sections:
+  ..., serial: ...` describes a device in eight sections:
 
     * `identity`  — bootstrap credentials and where state is persisted.
-    * `mqtt`      — overrides for the MQTT connection shadow, commands
-      and actions run over.
+    * `mqtt`      — overrides for the MQTT connection shadow, commands,
+      actions and topics run over.
     * `shadow`    — handlers for desired state, and reported values.
     * `commands`  — handlers for the commands the backend sends.
+    * `topics`    — handlers for the plain topics the backend declares.
     * `telemetry` — the streams the device feeds, and for each whether
       it is batched or reported immediately.
     * `mobius`    — the Mobius instance holding the device's numeric
@@ -113,7 +114,22 @@ defmodule SootDevice do
 
       {:ok, config} = MyDevice.call_action(:claim_config, %{slot: 1})
 
-  MQTT needs `{:emqtt, "~> 1.16"}` in the application's deps.
+  Nor do the plain topics the backend declares (`topic ..., as: :name`):
+  a device publishes on those declared outbound and subscribes to those
+  declared inbound, by name, with the declared QoS, retain flag and
+  payload format. A name the bundle does not list is refused.
+
+      topics do
+        on_message :notices, &MyDevice.notice/2
+      end
+
+      :ok = MyDevice.publish(:events, %{door: "open"})
+      :ok = MyDevice.subscribe(:announcements, fn payload, _meta -> ... end)
+
+  MQTT needs `{:emqtt, "~> 1.16"}` in the application's deps. A device
+  that declares a shadow, commands or topic handlers does not start
+  without it (the error says what to add); start it with `mqtt: false`
+  to run without MQTT on purpose.
 
   ## Generated functions
 
@@ -125,6 +141,9 @@ defmodule SootDevice do
     * `health()` — `SootDevice.health/1`.
     * `call_action(name, payload \\\\ %{}, opts \\\\ [])` —
       `SootDevice.call_action/4`.
+    * `publish(topic, payload, opts \\\\ [])`, `subscribe(topic, handler)`,
+      `unsubscribe(topic)` — `SootDevice.publish/4`,
+      `SootDevice.subscribe/3`, `SootDevice.unsubscribe/2`.
   """
 
   use Spark.Dsl,
@@ -141,6 +160,13 @@ defmodule SootDevice do
 
   @impl Spark.Dsl
   def handle_opts(opts) do
+    quote do
+      unquote(runtime_functions(opts))
+      unquote(mqtt_functions())
+    end
+  end
+
+  defp runtime_functions(opts) do
     quote bind_quoted: [opts: opts] do
       @soot_device_opts opts
 
@@ -167,16 +193,30 @@ defmodule SootDevice do
       @doc "This device's health status. See `SootDevice.health/1`."
       def health, do: SootDevice.health(__MODULE__)
 
-      @doc "Call an action the backend serves over MQTT. See `SootDevice.call_action/4`."
-      def call_action(name, payload \\ %{}, opts \\ []),
-        do: SootDevice.call_action(__MODULE__, name, payload, opts)
-
       defoverridable child_spec: 1, child_specs: 1, start_link: 1
     end
   end
 
+  defp mqtt_functions do
+    quote do
+      @doc "Call an action the backend serves over MQTT. See `SootDevice.call_action/4`."
+      def call_action(name, payload \\ %{}, opts \\ []),
+        do: SootDevice.call_action(__MODULE__, name, payload, opts)
+
+      @doc "Publish on a plain topic of the contract bundle. See `SootDevice.publish/4`."
+      def publish(topic, payload, opts \\ []),
+        do: SootDevice.publish(__MODULE__, topic, payload, opts)
+
+      @doc "Subscribe to a plain topic of the contract bundle. See `SootDevice.subscribe/3`."
+      def subscribe(topic, handler), do: SootDevice.subscribe(__MODULE__, topic, handler)
+
+      @doc "Drop a topic subscription. See `SootDevice.unsubscribe/2`."
+      def unsubscribe(topic), do: SootDevice.unsubscribe(__MODULE__, topic)
+    end
+  end
+
   alias SootDevice.{Info, Runtime, Sampler}
-  alias SootDeviceProtocol.Actions
+  alias SootDeviceProtocol.{Actions, Topics}
   alias SootDeviceProtocol.Telemetry.Pipeline
 
   @doc """
@@ -257,6 +297,52 @@ defmodule SootDevice do
           :ok | {:ok, term()} | {:error, term()}
   def call_action(device, name, payload \\ %{}, opts \\ []) do
     Actions.call(Runtime.name(device, :actions), name, payload, opts)
+  catch
+    :exit, {:noproc, _} -> {:error, :not_running}
+  end
+
+  @doc """
+  Publish `payload` on the plain topic the backend declared `as: name`
+  (the contract bundle's `topics.json`;
+  `SootDeviceProtocol.Topics.publish/4`). The topic must be declared
+  `:outbound` or `:bidirectional`; its pattern is filled with the
+  device's identity, and the payload is encoded and sent with the
+  declared format, QoS and retain flag. `topic:` in `opts` gives the
+  concrete topic for a pattern with a wildcard.
+
+  Errors: `{:error, :unknown_topic}` (the bundle lists no such name, or
+  has not arrived yet), `{:error, {:not_publishable, :inbound}}`,
+  `{:error, :not_enrolled}`, `{:error, :not_connected}` (nothing is
+  queued), `{:error, {:invalid_payload, detail}}`, and
+  `{:error, :not_running}` when the device runs without MQTT.
+  """
+  @spec publish(module(), atom() | String.t(), term(), keyword()) :: :ok | {:error, term()}
+  def publish(device, name, payload, opts \\ []) do
+    Topics.publish(Runtime.name(device, :topics), name, payload, opts)
+  catch
+    :exit, {:noproc, _} -> {:error, :not_running}
+  end
+
+  @doc """
+  Subscribe `handler` (`(payload, meta) -> any`) to the plain topic the
+  backend declared `as: name`, which must be `:inbound` or
+  `:bidirectional` (`SootDeviceProtocol.Topics.subscribe/3`). The name
+  is checked against the bundle now, so before the first bundle has
+  arrived this is `{:error, :unknown_topic}`; a handler declared in the
+  `topics` block waits for the bundle instead.
+  """
+  @spec subscribe(module(), atom() | String.t(), (term(), map() -> any())) ::
+          :ok | {:error, term()}
+  def subscribe(device, name, handler) when is_function(handler, 2) do
+    Topics.subscribe(Runtime.name(device, :topics), name, handler)
+  catch
+    :exit, {:noproc, _} -> {:error, :not_running}
+  end
+
+  @doc "Drop the handler and subscription of the plain topic `name`."
+  @spec unsubscribe(module(), atom() | String.t()) :: :ok | {:error, :not_running}
+  def unsubscribe(device, name) do
+    Topics.unsubscribe(Runtime.name(device, :topics), name)
   catch
     :exit, {:noproc, _} -> {:error, :not_running}
   end

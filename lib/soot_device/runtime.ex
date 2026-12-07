@@ -11,6 +11,7 @@ defmodule SootDevice.Runtime do
       ├─ SootDeviceProtocol.Shadow.Sync      (with MQTT and a `shadow` block)
       ├─ SootDeviceProtocol.Commands.Dispatcher  (with MQTT and `commands`)
       ├─ SootDeviceProtocol.Actions          (with MQTT)
+      ├─ SootDeviceProtocol.Topics           (with MQTT)
       ├─ SootDeviceProtocol.Telemetry.Pipeline   (with `telemetry` streams)
       ├─ SootDevice.ShadowReporter    (for shadow `report` declarations)
       ├─ SootDevice.Sampler           (one per `sample`, one for self-metrics)
@@ -18,21 +19,26 @@ defmodule SootDevice.Runtime do
 
   The protocol components come from
   `SootDeviceProtocol.Supervisor.children/1`, which also hands every new
-  contract bundle to the pipeline, the shadow, the command dispatcher
-  and the action caller, and tells them when enrollment has completed.
+  contract bundle to the pipeline, the shadow, the command dispatcher,
+  the action caller and the plain topics, and tells them when enrollment
+  has completed. Contract refresh and telemetry upload wait for
+  enrollment: the backend serves them to an operational certificate.
 
   ## MQTT
 
   The MQTT client connects as the enrolled device (client id = device
   id, username = tenant id, the operational certificate) to the broker
   the contract bundle names; the `mqtt` block and the `:mqtt` start
-  option override the address. Shadow, commands and actions take their
-  topics from the bundle and the device's identity. So a device needs
-  no MQTT configuration at all, only the `:emqtt` dependency
-  (`{:emqtt, "~> 1.16"}` in the application's deps). Without it (and
-  without a `:transport` of the caller's own) a device that declares
-  no shadow, no commands and no broker runs without MQTT; one that does
-  logs an error and cannot connect.
+  option override the address. Shadow, commands, actions and plain
+  topics take their topics from the bundle and the device's identity. So
+  a device needs no MQTT configuration at all, only the `:emqtt`
+  dependency (`{:emqtt, "~> 1.16"}` in the application's deps). Without
+  it (and without a `:transport` of the caller's own) a device that
+  declares no shadow, no commands, no topic handlers and no broker runs
+  without MQTT. One that does cannot work, so it does not start:
+  `child_specs/2` (and with it `start_link/2`) raises an `ArgumentError`
+  that names the missing dependency. Either add it, or pass
+  `mqtt: false` to run the device without MQTT on purpose.
 
   ## Options
 
@@ -55,8 +61,9 @@ defmodule SootDevice.Runtime do
       the `mqtt` block (its `:transport_opts` are merged too), for
       values only known at runtime:
       `mqtt: [transport_opts: [host: System.fetch_env!("MQTT_HOST")]]`.
-      `false` leaves MQTT out; shadow, commands and actions are then
-      not started (a warning says so if the device declares any).
+      `false` leaves MQTT out; shadow, commands, actions and topics
+      are then not started (a warning says so if the device declares
+      any).
     * `:mobius` — keyword merged over the `mobius` block (for example
       `[persistence_dir: ..., instance: ...]`).
     * `:health` — `false` to leave MobiusSmarts out.
@@ -296,6 +303,7 @@ defmodule SootDevice.Runtime do
       shadow: shadow_opts(ctx),
       commands: commands_opts(ctx),
       actions: actions_opts(ctx),
+      topics: topics_opts(ctx),
       telemetry: telemetry_opts(ctx)
     ]
     |> SootDeviceProtocol.Supervisor.children()
@@ -349,7 +357,9 @@ defmodule SootDevice.Runtime do
 
   # The default transport needs the optional :emqtt dependency. A
   # transport of the caller's own (the test transport) does not. Without
-  # either, a device that asks for nothing over MQTT runs without it.
+  # either, a device that asks for nothing over MQTT runs without it,
+  # and one that does is not started: it would sit there disconnected,
+  # with every handler it declares dead.
   defp usable_mqtt(nil, _device, _opts), do: nil
 
   defp usable_mqtt(mqtt, device, opts) do
@@ -357,24 +367,47 @@ defmodule SootDevice.Runtime do
       Keyword.has_key?(mqtt, :transport) or Code.ensure_loaded?(:emqtt) ->
         mqtt
 
-      wants_mqtt?(device, opts) ->
-        Logger.error(
-          "#{inspect(device)} is set up for MQTT but the :emqtt client is not " <>
-            "available; add {:emqtt, \"~> 1.16\"} to the application's deps. " <>
-            "Shadow, commands and actions will not connect until then."
-        )
+      wants = wants_mqtt(device, opts) ->
+        raise ArgumentError, """
+        #{inspect(device)} needs MQTT (it #{wants}) but the :emqtt client is not available.
 
-        mqtt
+        Add it to the deps of the application that runs the device, in mix.exs:
+
+            {:emqtt, "~> 1.16"}
+
+        then `mix deps.get`. (:emqtt is an optional dependency of \
+        soot_device_protocol, so it is not pulled in by itself.)
+
+        To run this device without MQTT instead, start it with `mqtt: false`; \
+        to use another client, pass `mqtt: [transport: YourTransport]`.
+        """
 
       true ->
         nil
     end
   end
 
-  defp wants_mqtt?(device, opts) do
-    Info.shadow_handlers(device) != %{} or Info.shadow_reports(device) != [] or
-      Info.commands(device) != [] or is_binary(Info.mqtt_options(device)[:host]) or
-      is_list(Keyword.get(opts, :mqtt))
+  # Why the device needs MQTT, in words, or nil.
+  defp wants_mqtt(device, opts) do
+    cond do
+      Info.shadow_handlers(device) != %{} or Info.shadow_reports(device) != [] ->
+        "declares a shadow"
+
+      Info.commands(device) != [] ->
+        "declares commands"
+
+      Info.topic_handlers(device) != [] ->
+        "declares topic handlers"
+
+      is_binary(Info.mqtt_options(device)[:host]) ->
+        "names a broker in its mqtt block"
+
+      is_list(Keyword.get(opts, :mqtt)) ->
+        "is started with :mqtt options"
+
+      true ->
+        nil
+    end
   end
 
   defp mqtt_trust_pems(declared, trust_pems) do
@@ -447,6 +480,21 @@ defmodule SootDevice.Runtime do
 
   defp actions_opts(ctx),
     do: [mqtt_client: name(ctx.device, :mqtt), name: name(ctx.device, :actions)]
+
+  # Publishing by name needs no declaration; handlers are matched by
+  # name to the topics of the contract bundle.
+  defp topics_opts(%{mqtt?: false} = ctx) do
+    if Info.topic_handlers(ctx.device) != [], do: warn_no_mqtt(ctx, "topic handlers")
+    nil
+  end
+
+  defp topics_opts(ctx) do
+    [
+      mqtt_client: name(ctx.device, :mqtt),
+      handlers: Map.new(Info.topic_handlers(ctx.device), &{Atom.to_string(&1.name), &1.handler}),
+      name: name(ctx.device, :topics)
+    ]
+  end
 
   defp warn_no_mqtt(ctx, what) do
     Logger.warning(

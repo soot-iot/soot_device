@@ -15,7 +15,7 @@ defmodule SootDevice.DeviceTest do
   use ExUnit.Case, async: false
 
   alias SootDevice.Runtime
-  alias SootDeviceProtocol.{Actions, Commands, Contract, Enrollment, MQTT, Shadow}
+  alias SootDeviceProtocol.{Actions, Commands, Contract, Enrollment, MQTT, Shadow, Topics}
   alias SootDeviceProtocol.MQTT.Transport.Test, as: TestTransport
   alias SootDeviceProtocol.Telemetry.Pipeline
   alias SootDeviceProtocol.Test.{Backend, Ingest, PKI, PlugHTTP}
@@ -38,6 +38,10 @@ defmodule SootDevice.DeviceTest do
 
     commands do
       handle(:ping, &__MODULE__.ping/2)
+    end
+
+    topics do
+      on_message(:notices, &__MODULE__.notice/2)
     end
 
     telemetry do
@@ -69,6 +73,11 @@ defmodule SootDevice.DeviceTest do
     def ping(payload, _meta), do: {:reply, "pong:" <> payload}
 
     def claim(slot), do: call_action(:claim_config, %{slot: slot})
+
+    def notice(payload, meta) do
+      if pid = Process.whereis(:soot_device_e2e_notices),
+        do: send(pid, {:notice, payload, meta.topic})
+    end
   end
 
   @environment_schema %{
@@ -111,6 +120,15 @@ defmodule SootDevice.DeviceTest do
           broker: [host: "mqtt.backend.test"],
           commands: [%{name: "ping", payload_format: "opaque", reply: true}],
           actions: [%{name: "claim_config", reply: true}, %{name: "report_fault"}],
+          topics: [
+            %{pattern: "tenants/:tenant_id/devices/:device_id/events", as: "events", qos: 0},
+            %{
+              pattern: "tenants/:tenant_id/devices/:device_id/notices",
+              as: "notices",
+              direction: "inbound"
+            },
+            %{pattern: "tenants/:tenant_id/news", as: "news", direction: "inbound"}
+          ],
           shadow: [
             desired_attributes: ["led", "mode"],
             reported_attributes: ["led", "mode", "firmware_version", "uptime"]
@@ -141,6 +159,7 @@ defmodule SootDevice.DeviceTest do
     wait_until(fn -> Commands.Dispatcher.list(Runtime.name(Device, :commands)) == ["ping"] end)
     wait_until(fn -> Shadow.Sync.declaration(Runtime.name(Device, :shadow)) != nil end)
     wait_until(fn -> Actions.list(Runtime.name(Device, :actions)) != [] end)
+    wait_until(fn -> Topics.list(Runtime.name(Device, :topics)) != [] end)
 
     [%{device_id: device_id, tenant_id: tenant_id}] = Backend.devices(backend)
 
@@ -189,7 +208,8 @@ defmodule SootDevice.DeviceTest do
                base <> "/shadow/desired",
                base <> "/shadow/delta",
                base <> "/cmd/ping",
-               base <> "/actions/claim_config/reply/+"
+               base <> "/actions/claim_config/reply/+",
+               base <> "/notices"
              ])
 
     # on connect the device asked for the desired state
@@ -261,6 +281,44 @@ defmodule SootDevice.DeviceTest do
     assert {:error, :not_running} = SootDevice.call_action(SootDevice.Test.TestDevice, :x)
   end
 
+  test "plain topics of the bundle: publish and subscribe by name", ctx do
+    Process.register(self(), :soot_device_e2e_notices)
+    notices = ctx.base <> "/notices"
+
+    # the handler of the topics block
+    TestTransport.deliver(ctx.mqtt, MQTT.Message.new(notices, ~s({"text":"hello"})))
+    assert_receive {:notice, %{"text" => "hello"}, ^notices}
+
+    # outbound, with the declared qos
+    assert :ok = Device.publish(:events, %{door: "open"})
+
+    assert %MQTT.Message{qos: 0, retain: false, payload: payload} =
+             Enum.find(TestTransport.published(ctx.mqtt), &(&1.topic == ctx.base <> "/events"))
+
+    assert Jason.decode!(payload) == %{"door" => "open"}
+
+    # a handler added while running
+    test = self()
+    news = "tenants/#{ctx.tenant_id}/news"
+    assert :ok = Device.subscribe(:news, fn payload, _meta -> send(test, {:news, payload}) end)
+    assert news in TestTransport.subscriptions(ctx.mqtt)
+    TestTransport.deliver(ctx.mqtt, MQTT.Message.new(news, ~s({"n":1})))
+    assert_receive {:news, %{"n" => 1}}
+    assert :ok = Device.unsubscribe(:news)
+    refute news in TestTransport.subscriptions(ctx.mqtt)
+
+    # only what the bundle declares, in the declared direction
+    assert {:error, :unknown_topic} = Device.publish(:anything, %{})
+    assert {:error, :unknown_topic} = Device.subscribe(:anything, fn _, _ -> :ok end)
+    assert {:error, {:not_publishable, :inbound}} = Device.publish(:notices, %{})
+
+    assert {:error, {:not_subscribable, :outbound}} =
+             Device.subscribe(:events, fn _, _ -> :ok end)
+
+    # a device that is not running has no topics
+    assert {:error, :not_running} = SootDevice.publish(SootDevice.Test.TestDevice, :events, %{})
+  end
+
   test "a new contract bundle moves the subscriptions", ctx do
     Backend.put_bundle(ctx.backend,
       commands: [%{name: "ping", topic: "t/:tenant_id/d/:device_id/ping"}],
@@ -274,6 +332,7 @@ defmodule SootDevice.DeviceTest do
         MapSet.new([
           ctx.base <> "/shadow/desired",
           ctx.base <> "/shadow/delta",
+          ctx.base <> "/notices",
           "t/#{ctx.tenant_id}/d/#{ctx.device_id}/ping"
         ])
     end)

@@ -6,6 +6,7 @@ defmodule SootDevice.Info do
       SootDevice.Info.mqtt_options(MyDevice)
       SootDevice.Info.shadow_handlers(MyDevice)
       SootDevice.Info.commands(MyDevice)
+      SootDevice.Info.topic_handlers(MyDevice)
       SootDevice.Info.streams(MyDevice)
       SootDevice.Info.mobius_options(MyDevice)
       SootDevice.Info.health_options(MyDevice)
@@ -13,7 +14,7 @@ defmodule SootDevice.Info do
 
   use Spark.InfoGenerator,
     extension: SootDevice.Extension,
-    sections: [:identity, :mqtt, :shadow, :commands, :telemetry, :mobius, :health]
+    sections: [:identity, :mqtt, :shadow, :commands, :topics, :telemetry, :mobius, :health]
 
   alias SootDevice.Dsl
 
@@ -41,6 +42,12 @@ defmodule SootDevice.Info do
   @spec commands(device()) :: [Dsl.Commands.Handle.t()]
   def commands(device) do
     Spark.Dsl.Extension.get_entities(device, [:commands])
+  end
+
+  @doc "Every `on_message` handler registered in the `topics do …` block."
+  @spec topic_handlers(device()) :: [Dsl.Topics.OnMessage.t()]
+  def topic_handlers(device) do
+    Spark.Dsl.Extension.get_entities(device, [:topics])
   end
 
   @doc "Every stream registered in the `telemetry do …` block."

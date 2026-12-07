@@ -235,7 +235,7 @@ active conditions) or `{:error, :not_running}`. Findings are also emitted as
 `[:mobius_smarts, :finding, ...]` telemetry events. Delivering alerts is left
 to the application.
 
-## MQTT: shadow, commands and actions
+## MQTT: shadow, commands, actions and topics
 
 Nothing about MQTT has to be declared. The device connects
 
@@ -271,13 +271,15 @@ The MQTT client is `emqtt`, an optional dependency of `soot_device_protocol`
 that this library does not pull in, because it brings a NIF (`quicer`, built
 from source with cmake) that a device without MQTT should not have to carry.
 A device that uses MQTT adds `{:emqtt, "~> 1.16"}` to its own deps. Without
-it, a device that declares `shadow` or `commands` (or a broker) logs an error
-at start and cannot connect; one that declares none of them runs without MQTT.
+it, a device that declares `shadow`, `commands`, `topics` handlers or a broker
+does not start: `start_link/1` raises an `ArgumentError` that says which
+dependency to add. One that declares none of them runs without MQTT, and so
+does any device started with `mqtt: false`.
 
 ### Topics come from the backend
 
 There are no default topics and no topic options. The contract bundle lists
-the backend's commands, actions and shadow with their topic patterns
+the backend's commands, actions, shadow and plain topics with their patterns
 (`tenants/:tenant_id/devices/:device_id/...`); the device fills in its own ids
 and uses the declared QoS, retain flags and payload formats.
 
@@ -299,6 +301,17 @@ and uses the declared QoS, retain flags and payload formats.
   `<topic>/reply/<id>` up to the declared timeout: `{:ok, result}`,
   `{:error, {:action_failed, error}}`, `{:error, :timeout}`,
   `{:error, :unknown_action}`.
+
+* `topics do on_message :notices, &fun/2 end`, `MyDevice.publish(:events,
+  payload)`, `MyDevice.subscribe(:name, fun)` / `unsubscribe(:name)` — the
+  plain topics the backend declares (`topic "...", as: :events, direction:
+  :outbound`), by their `as` name. A device publishes on a topic declared
+  `:outbound` or `:bidirectional` and subscribes to one declared `:inbound`
+  or `:bidirectional`, with the declared QoS, retain flag and payload format;
+  a handler gets the decoded payload and `%{name:, topic:, message:}`. A name
+  the bundle does not list is `{:error, :unknown_topic}`, the wrong direction
+  `{:error, {:not_publishable | :not_subscribable, direction}}`. An
+  `on_message` handler waits for the bundle; `subscribe/2` checks it at once.
 
 When the backend publishes a new bundle, the subscriptions follow it. A format
 the device cannot handle (`cbor` without `{:cbor, "~> 1.0"}` in the deps) is
