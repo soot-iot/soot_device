@@ -107,7 +107,7 @@ if Code.ensure_loaded?(Igniter) do
       |> scaffold_qemu_helper(qemu_module, app_module, app_name)
       |> scaffold_vm_args(app_name, app_module)
       |> patch_target_dist_config()
-      |> patch_test_helper()
+      |> patch_test_helper(qemu_module)
       |> note_next_steps(app_name, qemu_module, options)
     end
 
@@ -198,19 +198,20 @@ if Code.ensure_loaded?(Igniter) do
     #      when no firmware image is built.
     #   2. Explicitly load `test/support/qemu.ex` via `Code.require_file/1`.
     #
-    # The require_file step is a belt-and-braces fallback for projects
-    # whose `elixirc_paths(:test)` doesn't include `"test/support"` —
-    # `Igniter.Project.Test.ensure_test_support/1` (called separately)
-    # handles the typical mix.exs shapes, but
-    # `mix igniter.new --with nerves.new` produces a mix.exs whose
-    # `elixirc_paths` keyword check no-ops the helper. Without the
-    # explicit require, `<App>.QEMU` never compiles in :test and
-    # every test in `qemu_test.exs` dies with `UndefinedFunctionError`
-    # before reaching the `:qemu` exclude check. `Code.require_file/1`
-    # is idempotent — returns nil when the module is already loaded.
-    defp patch_test_helper(igniter) do
+    # The require is a fallback for projects whose
+    # `elixirc_paths(:test)` does not include `"test/support"`
+    # (`Igniter.Project.Test.ensure_test_support/1` covers the usual
+    # mix.exs shapes, but not every one). It is skipped when the module
+    # is already compiled, so the helper is never defined twice.
+    defp patch_test_helper(igniter, qemu_module) do
       path = "test/test_helper.exs"
-      default_contents = test_helper_default()
+      require_block = qemu_require_block(qemu_module)
+
+      default_contents = """
+      ExUnit.start(exclude: [:qemu])
+
+      #{require_block}
+      """
 
       Igniter.create_or_update_file(igniter, path, default_contents, fn source ->
         contents = Rewrite.Source.get(source, :content)
@@ -224,13 +225,13 @@ if Code.ensure_loaded?(Igniter) do
               String.replace(
                 contents,
                 "ExUnit.start()",
-                "ExUnit.start(exclude: [:qemu])\n\n#{qemu_require_block()}"
+                "ExUnit.start(exclude: [:qemu])\n\n#{require_block}"
               )
 
             Rewrite.Source.update(source, :content, new_contents)
 
           String.contains?(contents, ":qemu") ->
-            new_contents = contents <> "\n" <> qemu_require_block()
+            new_contents = contents <> "\n" <> require_block
             Rewrite.Source.update(source, :content, new_contents)
 
           true ->
@@ -240,27 +241,22 @@ if Code.ensure_loaded?(Igniter) do
              patch. Add `exclude: [:qemu]` to its `ExUnit.start/1`
              call, then append:
 
-             #{qemu_require_block()}
+             #{require_block}
              """}
         end
       end)
     end
 
-    defp test_helper_default do
+    defp qemu_require_block(qemu_module) do
       """
-      ExUnit.start(exclude: [:qemu])
-
-      #{qemu_require_block()}
-      """
-    end
-
-    defp qemu_require_block do
-      """
-      # `<App>.QEMU` lives in `test/support/qemu.ex`. Belt-and-braces
-      # load — if `elixirc_paths(:test)` already includes test/support,
-      # `Code.require_file/1` no-ops on the second load.
+      # `#{inspect(qemu_module)}` lives in `test/support/qemu.ex`. It is
+      # compiled with the project when `elixirc_paths(:test)` includes
+      # test/support; load it here when it is not.
       qemu_helper = Path.expand("support/qemu.ex", __DIR__)
-      if File.exists?(qemu_helper), do: Code.require_file(qemu_helper)
+
+      if not Code.ensure_loaded?(#{inspect(qemu_module)}) and File.exists?(qemu_helper) do
+        Code.require_file(qemu_helper)
+      end
       """
     end
 

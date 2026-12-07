@@ -46,7 +46,15 @@ Initial public release. Declarative DSL on top of `soot_device_protocol`.
   the DSL into a `:rest_for_one` tree of Mobius, the
   `SootDeviceProtocol.*` components (wired so the contract bundle
   configures the telemetry streams), samplers and MobiusSmarts.
-* `mix soot_device.install` and `mix soot_device.gen.tests`.
+* `mix soot_device.install` and `mix soot_device.gen.tests`. The
+  generated device is complete (enrollment, contract, MQTT with a
+  shadow handler and a command, one immediate and three batch streams,
+  Mobius, health) and its generated tests boot it against
+  `SootDeviceProtocol.Test.Backend`. `--trust-pem` bakes the trust
+  chain next to the bootstrap credentials.
+* Identity files that do not exist are logged and treated as absent
+  instead of stopping the device; `:bootstrap_cert` / `:bootstrap_key`
+  start options take the PEMs directly.
 
 ### Removed (before release)
 

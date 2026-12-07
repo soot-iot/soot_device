@@ -27,8 +27,15 @@ defmodule SootDevice.Runtime do
 
     * `:storage` — a `SootDeviceProtocol.Storage` binding, instead of
       the one the `identity` block describes.
-    * `:trust_pems`, `:enrollment_token` — instead of reading them from
-      the paths / environment variable in the `identity` block.
+    * `:trust_pems`, `:enrollment_token`, `:bootstrap_cert`,
+      `:bootstrap_key` — the values themselves (PEM strings, a list of
+      them for the trust chain), instead of reading them from the paths
+      / environment variable in the `identity` block.
+
+  A file the `identity` block points at that does not exist is logged
+  and treated as absent rather than stopping the device: an enrolled
+  device no longer needs its bootstrap credentials, and one that does
+  keeps retrying enrollment.
     * `:mqtt` — a keyword merged over the client options built from
       the `mqtt` block (its `:transport_opts` are merged too), for
       values only known at runtime:
@@ -282,8 +289,8 @@ defmodule SootDevice.Runtime do
     [
       enroll_url: Keyword.fetch!(ctx.opts, :enroll_url),
       enrollment_token: lookup_enrollment_token(ctx.identity, ctx.opts),
-      bootstrap_cert: read_optional_file(ctx.identity[:bootstrap_cert_path]),
-      bootstrap_key: read_optional_file(ctx.identity[:bootstrap_key_path]),
+      bootstrap_cert: pem(ctx.opts, :bootstrap_cert, ctx.identity[:bootstrap_cert_path]),
+      bootstrap_key: pem(ctx.opts, :bootstrap_key, ctx.identity[:bootstrap_key_path]),
       trust_pems: ctx.trust_pems,
       subject: ctx.identity[:subject] || "/CN=#{ctx.serial}",
       auto_enroll: Keyword.get(ctx.opts, :auto_enroll, true),
@@ -351,7 +358,7 @@ defmodule SootDevice.Runtime do
   defp mqtt_trust_pems(declared, trust_pems) do
     case declared[:trust_pem_path] do
       nil -> trust_pems
-      path -> [File.read!(path)]
+      path -> List.wrap(read_optional_file(path))
     end
   end
 
@@ -603,18 +610,27 @@ defmodule SootDevice.Runtime do
   defp read_trust_pems(identity, opts) do
     case Keyword.get(opts, :trust_pems) do
       nil ->
-        case identity[:trust_pem_path] do
-          nil -> []
-          path -> [File.read!(path)]
-        end
+        List.wrap(read_optional_file(identity[:trust_pem_path]))
 
       pems when is_list(pems) ->
         pems
     end
   end
 
+  defp pem(opts, key, path), do: Keyword.get(opts, key) || read_optional_file(path)
+
   defp read_optional_file(nil), do: nil
-  defp read_optional_file(path) when is_binary(path), do: File.read!(path)
+
+  defp read_optional_file(path) when is_binary(path) do
+    case File.read(path) do
+      {:ok, contents} ->
+        contents
+
+      {:error, reason} ->
+        Logger.warning("soot_device: cannot read #{path}: #{:file.format_error(reason)}")
+        nil
+    end
+  end
 
   defp lookup_enrollment_token(identity, opts) do
     case Keyword.get(opts, :enrollment_token) do

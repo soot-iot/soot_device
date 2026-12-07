@@ -270,18 +270,24 @@ mix igniter.install soot_device
 
 generates:
 
-* `lib/<app>/device.ex` — the device module. With `--example` (default) it
-  declares `:cpu`, `:memory` and `:disk` batch streams, matching the
-  backend's default streams, fed by a generated
-  `<App>.Telemetry.SystemHealth` sampler module.
-* `lib/<app>/soot_device_config.ex` — reads URLs, serial and storage settings
-  from the application environment and starts the device only on a target
-  (not on the host, unless told to).
-* tests (`--tests`, default): a host-side suite and a QEMU integration suite
-  with its helper, via `mix soot_device.gen.tests`.
+* `lib/<app>/device.ex` — a complete device: identity, MQTT, a shadow
+  handler and reports, a `ping` command, and with `--example` (default) the
+  `:cpu`, `:memory` and `:disk` batch streams and the immediate
+  `:outdoor_temperature` stream of the backend's example streams, fed by a
+  generated `<App>.Telemetry.SystemHealth` sampler module. Mobius and health
+  detection run with their defaults.
+* `lib/<app>/soot_device_config.ex` — reads URLs, serial, enrollment token,
+  broker host and storage settings from the application environment and
+  starts the device only on a target (not on the host, unless told to).
+* tests (`--tests`, default), via `mix soot_device.gen.tests`: a host-side
+  suite that boots the generated device against an in-process backend and
+  checks enrollment, the contract, shadow and commands over MQTT, both kinds
+  of telemetry stream, Mobius and health; and a QEMU integration suite with
+  its helper.
 
-`--bootstrap-cert` / `--bootstrap-key` copy bootstrap credentials into
-`rootfs_overlay/etc/soot/`.
+`--bootstrap-cert` / `--bootstrap-key` / `--trust-pem` copy the device's
+bootstrap credentials and the backend's CA certificates into
+`rootfs_overlay/etc/soot/`, where the generated device reads them.
 
 For imperative control instead of the DSL, use
 `mix igniter.install soot_device_protocol`.
@@ -289,6 +295,10 @@ For imperative control instead of the DSL, use
 ## Development
 
 `mix test` runs the unit suite and an end-to-end test of a DSL device against
-an in-process backend. Two tagged suites are excluded by default:
-`--include install_e2e` generates a project with the installer and runs its
-tests; `--include qemu` needs `qemu-system-aarch64` and a built firmware.
+an in-process backend. `mix test --only install_e2e` (excluded by default, run
+in CI) generates a project with the installer in a temporary directory,
+compiles it with warnings as errors and runs its generated tests.
+
+The QEMU helper has one source, `priv/templates/tests/qemu.ex`; this library
+is not a firmware, so booting is tested in a generated Nerves project (see
+"QEMU" below).

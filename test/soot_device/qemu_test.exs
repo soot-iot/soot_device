@@ -1,83 +1,53 @@
 defmodule SootDevice.QEMUTest do
   @moduledoc """
-  Smoke tests for `SootDevice.Test.QEMU`.
+  The QEMU boot/RPC helper that `mix soot_device.gen.tests` scaffolds
+  into a device project. `priv/templates/tests/qemu.ex` is its only
+  source; it is compiled here as it ships (module `MyDevice.QEMU`).
 
-  Two layers:
-
-    * Pure-Elixir unit tests run unconditionally — they exercise
-      `available?/0` and `firmware_image_path/0` without booting QEMU.
-    * Boot-and-RPC integration tests are tagged `@tag :qemu` and skip
-      cleanly when prerequisites are missing.
-
-  To run the full suite, build a qemu_aarch64 firmware image first:
-
-      MIX_TARGET=qemu_aarch64 mix firmware
-
-  Then `mix test --include qemu`.
+  This library is not a firmware, so nothing can be booted from here:
+  these tests cover the helper's prerequisite checks. Booting is tested
+  where there is a firmware, in the generated project
+  (`test/integration/install_e2e_test.exs`, tag `:qemu`).
   """
 
   use ExUnit.Case, async: false
 
-  alias SootDevice.Test.QEMU
+  @template Path.expand("../../priv/templates/tests/qemu.ex", __DIR__)
 
-  describe "available?/0" do
-    test "returns :ok or {:error, reason}" do
-      assert QEMU.available?() in [
-               :ok,
-               {:error, :qemu_not_installed},
-               {:error, :firmware_not_built}
-             ]
-    end
+  setup_all do
+    [{module, _bytecode} | _] = Code.compile_file(@template)
+    %{qemu: module}
+  end
 
-    test "reports :qemu_not_installed when qemu-system-aarch64 missing" do
-      # We can't really uninstall qemu, but we can assert that the
-      # error shape is what test cases will pattern-match against.
-      result = QEMU.available?()
+  test "the template defines the placeholder module the generator rewrites", %{qemu: qemu} do
+    assert qemu == MyDevice.QEMU
+    assert function_exported?(qemu, :boot, 1)
+    assert function_exported?(qemu, :rpc, 4)
+    assert function_exported?(qemu, :stop, 1)
+  end
 
-      if System.find_executable("qemu-system-aarch64") == nil do
+  test "available?/0 names the missing prerequisite", %{qemu: qemu} do
+    result = qemu.available?()
+
+    cond do
+      System.find_executable("qemu-system-aarch64") == nil ->
         assert result == {:error, :qemu_not_installed}
-      end
-    end
 
-    test "reports :firmware_not_built when no image present" do
-      result = QEMU.available?()
-
-      if System.find_executable("qemu-system-aarch64") != nil and
-           QEMU.firmware_image_path() == nil do
+      qemu.firmware_image_path() == nil ->
         assert result == {:error, :firmware_not_built}
-      end
+
+      true ->
+        assert result == :ok
     end
   end
 
-  describe "firmware_image_path/0" do
-    test "returns nil when nothing built" do
-      # In the soot_device library checkout, no Nerves firmware exists;
-      # this should always be nil.
-      assert QEMU.firmware_image_path() == nil
-    end
+  test "firmware_image_path/0 is nil where no firmware was built", %{qemu: qemu} do
+    # the soot_device checkout itself never has a Nerves image
+    assert qemu.firmware_image_path() == nil
   end
 
-  # The :qemu tag is excluded by default in test_helper.exs. Run with
-  # `mix test --include qemu` after building a firmware image:
-  #     MIX_TARGET=qemu_aarch64 mix firmware
-  describe "boot/1 (requires :qemu)" do
-    @describetag :qemu
-
-    setup do
-      :ok = QEMU.available?()
-      {:ok, qemu} = QEMU.boot(timeout: 90_000)
-      on_exit(fn -> QEMU.stop(qemu) end)
-      {:ok, qemu: qemu}
-    end
-
-    test "device node responds to a remote :erlang.node/0", %{qemu: qemu} do
-      assert QEMU.rpc(qemu, :erlang, :node, []) == qemu.node
-    end
-
-    test "soot_device application is running on the device", %{qemu: qemu} do
-      apps = QEMU.rpc(qemu, Application, :started_applications, [])
-      assert is_list(apps)
-      assert Enum.any?(apps, fn {name, _, _} -> name == :soot_device end)
-    end
+  test "boot/1 reports the missing prerequisite instead of starting QEMU", %{qemu: qemu} do
+    assert {:error, reason} = qemu.boot(timeout: 1_000)
+    assert reason in [:qemu_not_installed, :firmware_not_built]
   end
 end

@@ -44,8 +44,6 @@ defmodule MyDevice.QEMU do
   `:qemu` by default.
   """
 
-  require Logger
-
   defstruct [:port, :node, :tmp_dir]
 
   @type t :: %__MODULE__{port: port(), node: node(), tmp_dir: String.t()}

@@ -13,13 +13,17 @@ defmodule Mix.Tasks.SootDevice.Install.Docs do
     """
     #{short_doc()}
 
-    Generates a `<App>.Device` module that uses the `SootDevice` DSL
-    (`identity`, `shadow`, `commands` and `telemetry` blocks), a
-    `<App>.SootDeviceConfig` helper, and wires the device into the
-    application supervision tree. The device starts Mobius (its store
-    for numeric data) and MobiusSmarts health detection with their
-    defaults; add `mobius do … end` / `health do … end` blocks to the
-    generated module to change them.
+    Generates a `<App>.Device` module that uses the `SootDevice` DSL, a
+    `<App>.SootDeviceConfig` helper that feeds it runtime configuration,
+    and wires the device into the application supervision tree.
+
+    The generated device is complete: it enrolls with its bootstrap
+    certificate, keeps the contract bundle fresh, connects to the MQTT
+    broker with the enrolled certificate (once a broker host is
+    configured) and runs a shadow handler, shadow reports and a `ping`
+    command over it, uploads telemetry, stores its numeric data in
+    Mobius and watches its own health with MobiusSmarts. The generated
+    tests boot it against an in-process backend to show that.
 
     Use this installer for the declarative DSL on top of
     `soot_device_protocol`. For imperative control over
@@ -42,18 +46,25 @@ defmodule Mix.Tasks.SootDevice.Install.Docs do
       * `--example` / `--no-example` — when set (default: ON),
         generates a `<App>.Telemetry.SystemHealth` module that samples
         CPU load + utilization, memory, and disk usage on Linux /
-        Nerves targets, and declares three batch telemetry streams
-        (`:cpu`, `:memory`, `:disk`) in the generated device module
-        that sample it into Mobius and upload one row per minute (per
-        five minutes for disk). Field names match the backend's
-        `soot_telemetry` default streams of the same names. Pass
-        `--no-example` to leave the `telemetry do … end` block empty.
+        Nerves targets, and declares four telemetry streams in the
+        generated device module: `:cpu`, `:memory` and `:disk` are
+        batch streams that sample it into Mobius and upload one row per
+        minute (per five minutes for disk); `:outdoor_temperature` is
+        an immediate stream fed by `<App>.Device.report_weather/3`.
+        Names and fields match the example streams of
+        `mix soot_telemetry.install`. Pass `--no-example` to leave the
+        `telemetry do … end` block empty.
       * `--tests` / `--no-tests` — when set (default: ON), composes
         `mix soot_device.gen.tests` to scaffold a default ExUnit
         suite (host + QEMU integration tests, `<App>.QEMU` helper,
         `rel/vm.args.eex`, `config/target.exs` distribution pin,
         `test_helper.exs` patch). Pass `--no-tests` for a bare
         install.
+      * `--bootstrap-cert <path>` / `--bootstrap-key <path>` — copy the
+        device's bootstrap credentials into `rootfs_overlay/etc/soot/`,
+        where the generated `identity` block reads them.
+      * `--trust-pem <path>` — likewise for the backend's CA
+        certificates (`rootfs_overlay/etc/soot/trust.pem`).
       * `--yes` — answer "yes" to dependency-fetching prompts.
     """
   end
@@ -78,10 +89,11 @@ if Code.ensure_loaded?(Igniter) do
           tests: :boolean,
           yes: :boolean,
           bootstrap_cert: :string,
-          bootstrap_key: :string
+          bootstrap_key: :string,
+          trust_pem: :string
         ],
         defaults: [example: true, tests: true, yes: false],
-        aliases: [y: :yes, e: :example, c: :bootstrap_cert, k: :bootstrap_key]
+        aliases: [y: :yes, e: :example, c: :bootstrap_cert, k: :bootstrap_key, t: :trust_pem]
       }
     end
 
@@ -129,18 +141,21 @@ if Code.ensure_loaded?(Igniter) do
       end
     end
 
-    # When the operator passes `--bootstrap-cert <path>` and
-    # `--bootstrap-key <path>`, copy the supplied PEMs into the
-    # project's `rootfs_overlay/etc/soot/` so Nerves bakes them
-    # into the firmware. The default env-var paths in
-    # `lib/<app>/device.ex` already point at /etc/soot/bootstrap.{pem,key}
-    # — the files just need to exist on the rootfs.
+    # `--bootstrap-cert`, `--bootstrap-key` and `--trust-pem` copy the
+    # given PEMs into the project's `rootfs_overlay/etc/soot/` so
+    # Nerves bakes them into the firmware, at the paths the generated
+    # `identity` block reads.
     #
-    # Both flags must be present together; one without the other is a
-    # configuration error.
+    # The certificate and key must be given together.
     defp bake_bootstrap_credentials(igniter, options) do
       cert = options[:bootstrap_cert]
       key = options[:bootstrap_key]
+
+      igniter =
+        case options[:trust_pem] do
+          nil -> igniter
+          trust -> bake_pem!(igniter, "rootfs_overlay/etc/soot/trust.pem", trust)
+        end
 
       cond do
         cert && key ->
@@ -151,8 +166,8 @@ if Code.ensure_loaded?(Igniter) do
         cert || key ->
           Igniter.add_warning(igniter, """
           --bootstrap-cert and --bootstrap-key must be passed together.
-          Neither was baked into the rootfs_overlay. Provide both flags
-          or omit both (and set SOOT_BOOTSTRAP_CERT / _KEY at runtime).
+          Neither was baked into the rootfs_overlay. Provide both flags,
+          or omit both and put the files on the device yourself.
           """)
 
         true ->
@@ -162,7 +177,7 @@ if Code.ensure_loaded?(Igniter) do
 
     defp bake_pem!(igniter, target, source_path) do
       if !File.exists?(source_path) do
-        Mix.raise("--bootstrap-* path does not exist: #{source_path}")
+        Mix.raise("PEM file to bake into the firmware does not exist: #{source_path}")
       end
 
       contents = File.read!(source_path)
@@ -255,14 +270,27 @@ if Code.ensure_loaded?(Igniter) do
         \"\"\"
         @spec device_opts(keyword()) :: keyword()
         def device_opts(overrides \\\\ []) do
+          persistence_dir = fetch!(:persistence_dir)
+
           [
             serial: fetch!(:serial),
             contract_url: fetch!(:contract_url),
             enroll_url: fetch!(:enroll_url),
-            storage: storage_binding(),
-            enrollment_token: System.get_env("SOOT_ENROLLMENT_TOKEN")
+            storage: storage_binding(persistence_dir),
+            enrollment_token: fetch!(:enrollment_token),
+            mqtt: mqtt_opts(),
+            mobius: [persistence_dir: Path.join(persistence_dir, "mobius")]
           ]
           |> Keyword.merge(overrides)
+        end
+
+        # The broker's address is not in the contract bundle. Without
+        # one, MQTT (and with it shadow and commands) is left out.
+        defp mqtt_opts do
+          case fetch!(:mqtt_host) do
+            nil -> false
+            host -> [transport_opts: [host: host, port: fetch!(:mqtt_port)]]
+          end
         end
 
         @doc "Fetches a single config key, raising if unset."
@@ -274,9 +302,7 @@ if Code.ensure_loaded?(Igniter) do
           end
         end
 
-        defp storage_binding do
-          dir = fetch!(:persistence_dir)
-
+        defp storage_binding(dir) do
           case fetch!(:operational_storage) do
             :memory -> SootDeviceProtocol.Storage.Memory.open!()
             :file_system -> SootDeviceProtocol.Storage.Local.open!(dir)
@@ -300,6 +326,9 @@ if Code.ensure_loaded?(Igniter) do
       telemetry_body =
         if options[:example] do
           """
+            # Batch streams: sampled into Mobius, one row per `resolution`
+            # window, uploaded every `every`. A value is only sent for a
+            # window in which it was sampled.
             stream :cpu do
               report :batch, every: {5, :minute}, resolution: {1, :minute}
               metric :load_1m, :last_value
@@ -328,7 +357,16 @@ if Code.ensure_loaded?(Igniter) do
               metric :total_bytes, :last_value
               metric :used_bytes, :last_value
               metric :available_bytes, :last_value
-              sample interval: {5, :minute}, source: &#{health_inspect}.disk_sample/0
+              sample interval: {1, :minute}, source: &#{health_inspect}.disk_sample/0
+            end
+
+            # An immediate stream: each row goes out when it is reported
+            # (see report_weather/3 below), and is retried from a small
+            # in-memory outbox if that fails.
+            stream :outdoor_temperature do
+              report :immediate
+              metric :celsius, :last_value
+              metric :humidity_pct, :last_value
             end
           """
         else
@@ -345,59 +383,115 @@ if Code.ensure_loaded?(Igniter) do
           """
         end
 
+      example_functions =
+        if options[:example] do
+          """
+
+          @doc \"\"\"
+          Report an outdoor reading on the immediate
+          `:outdoor_temperature` stream. Returns the row's sequence
+          number.
+          \"\"\"
+          @spec report_weather(number(), number(), String.t()) ::
+                  {:ok, non_neg_integer()} | {:error, term()}
+          def report_weather(celsius, humidity_pct, sensor_id \\\\ "outdoor") do
+            report(:outdoor_temperature, %{
+              celsius: celsius,
+              humidity_pct: humidity_pct,
+              sensor_id: sensor_id
+            })
+          end
+          """
+        else
+          ""
+        end
+
       """
       @moduledoc \"\"\"
       Declarative device definition.
 
       The compile-time `contract_url` / `enroll_url` / `serial` are
-      placeholders — the runtime values come from
-      `<App>.SootDeviceConfig.device_opts/0` and override these via
-      `Keyword.merge` inside `SootDevice.Runtime`.
+      placeholders. The runtime values, and everything else that
+      differs per device or environment (storage, enrollment token,
+      MQTT broker), come from `<App>.SootDeviceConfig.device_opts/1`,
+      which `SootDevice.Runtime` merges over what is declared here.
 
-      Telemetry streams are named after streams the backend declares.
-      A `report :batch` stream binds schema fields to Mobius metrics
-      and uploads one row per resolution window; a `report :immediate`
-      stream uploads each row passed to `report/2` at once. See
-      `SootDevice` for the full DSL, including the `mobius` and
-      `health` blocks, which are left at their defaults here.
+      What the device does, section by section:
 
-      Shadow and commands need an MQTT connection: pass `mqtt: [...]`
-      options from `<App>.SootDeviceConfig.device_opts/1`.
+        * `identity`: enrolls with the bootstrap certificate and keeps
+          the operational certificate it gets back.
+        * `mqtt`: connects to the broker with that certificate. The
+          broker host comes from the `:mqtt_host` config key; without
+          one there is no MQTT and `shadow` / `commands` do not run.
+        * `shadow`: applies desired state through `on_change` handlers
+          and publishes the `report` values.
+        * `commands`: answers commands.
+        * `telemetry`: streams named after streams the backend
+          declares. `report :batch` binds schema fields to Mobius
+          metrics and uploads one row per resolution window;
+          `report :immediate` uploads each row passed to `report/2`.
 
-      Generated stub — flesh out the sections as your device behavior
-      grows.
+      Mobius (the store for numeric data) and MobiusSmarts (health
+      detection, see `health/0`) run with their defaults; add
+      `mobius do … end` / `health do … end` to change them. See
+      `SootDevice` for the full DSL.
+
+      Generated by `mix soot_device.install`. This file is yours.
       \"\"\"
 
       use SootDevice,
-        contract_url: "https://placeholder.local/.well-known/soot/contract",
-        enroll_url: "https://placeholder.local/enroll",
+        contract_url: "https://placeholder.invalid/.well-known/soot/contract",
+        enroll_url: "https://placeholder.invalid/enroll",
         serial: "PLACEHOLDER-SERIAL"
 
       identity do
-        bootstrap_cert_path System.get_env("SOOT_BOOTSTRAP_CERT", "/etc/soot/bootstrap.pem")
-        bootstrap_key_path System.get_env("SOOT_BOOTSTRAP_KEY", "/etc/soot/bootstrap.key")
+        bootstrap_cert_path "/etc/soot/bootstrap.pem"
+        bootstrap_key_path "/etc/soot/bootstrap.key"
+        # CA certificates the backend's (and broker's) TLS certificates
+        # and the contract bundle's signature are checked against.
+        trust_pem_path "/etc/soot/trust.pem"
         operational_storage :file_system
-        storage_dir System.get_env("SOOT_PERSISTENCE_DIR", "/data/soot")
-        enrollment_token_env "SOOT_ENROLLMENT_TOKEN"
+      end
+
+      mqtt do
+        port 8883
       end
 
       shadow do
-        # on_change :led, &__MODULE__.handle_led/2
+        on_change :identify, &__MODULE__.handle_identify/2
+        report :firmware_version, value: &__MODULE__.firmware_version/0
+        report :uptime_s, value: &__MODULE__.uptime_s/0, every: {1, :minute}
       end
 
       commands do
-        # handle :reboot, &__MODULE__.handle_reboot/2, payload_format: :empty
+        handle :ping, &__MODULE__.handle_ping/2
       end
 
       telemetry do
       #{telemetry_body}end
 
-      # Stub handlers shown for reference. Uncomment + tailor as you
-      # populate the DSL above.
-      #
-      # def handle_led(_value, _meta), do: :ok
-      # def handle_reboot(_payload, _meta), do: :ok
-      # def read_environment, do: %{temperature_c: 21.4}
+      @doc \"\"\"
+      Shadow handler for the desired `identify` flag (blink an LED,
+      sound a buzzer). Returning `:ok` accepts the value into the
+      reported state; `{:error, reason}` refuses it.
+      \"\"\"
+      def handle_identify(value, _meta) when is_boolean(value), do: :ok
+      def handle_identify(_value, _meta), do: {:error, :not_a_boolean}
+
+      @doc "Command handler: replies to `ping` with `pong`."
+      def handle_ping(_payload, _meta), do: {:reply, "pong"}
+
+      @doc false
+      def firmware_version do
+        case Application.spec(Application.get_application(__MODULE__) || :kernel, :vsn) do
+          nil -> "unknown"
+          vsn -> to_string(vsn)
+        end
+      end
+
+      @doc false
+      def uptime_s, do: div(elem(:erlang.statistics(:wall_clock), 0), 1_000)
+      #{example_functions}\
       """
     end
 
@@ -568,10 +662,19 @@ if Code.ensure_loaded?(Igniter) do
 
       igniter
       |> set_config(app_name, :contract_url, """
-      System.get_env("#{env_prefix}_CONTRACT_URL", "http://localhost:4000/.well-known/soot/contract")\
+      System.get_env("#{env_prefix}_CONTRACT_URL", "https://localhost:4000/.well-known/soot/contract")\
       """)
       |> set_config(app_name, :enroll_url, """
-      System.get_env("#{env_prefix}_ENROLL_URL", "http://localhost:4000/enroll")\
+      System.get_env("#{env_prefix}_ENROLL_URL", "https://localhost:4000/enroll")\
+      """)
+      |> set_config(app_name, :enrollment_token, """
+      System.get_env("SOOT_ENROLLMENT_TOKEN")\
+      """)
+      |> set_config(app_name, :mqtt_host, """
+      System.get_env("#{env_prefix}_MQTT_HOST")\
+      """)
+      |> set_config(app_name, :mqtt_port, """
+      String.to_integer(System.get_env("#{env_prefix}_MQTT_PORT", "8883"))\
       """)
       |> set_config(app_name, :serial, """
       System.get_env("#{env_prefix}_SERIAL", "DEV-0000-000001")\
@@ -606,34 +709,38 @@ if Code.ensure_loaded?(Igniter) do
     defp note_next_steps(igniter, app_name, device_module, qemu_module, options) do
       env_prefix = app_name |> Atom.to_string() |> String.upcase()
 
+      baked =
+        [
+          {options[:bootstrap_cert] && options[:bootstrap_key], "bootstrap.pem"},
+          {options[:bootstrap_cert] && options[:bootstrap_key], "bootstrap.key"},
+          {options[:trust_pem], "trust.pem"}
+        ]
+
+      {present, missing} = Enum.split_with(baked, fn {given, _file} -> given end)
+
       bootstrap_lines =
-        if options[:bootstrap_cert] && options[:bootstrap_key] do
-          """
+        """
 
-          Bootstrap credentials baked into the firmware:
-            * `rootfs_overlay/etc/soot/bootstrap.pem`
-            * `rootfs_overlay/etc/soot/bootstrap.key`
-
-          The DSL defaults to reading these from `/etc/soot/`. Override
-          at runtime via `SOOT_BOOTSTRAP_CERT` / `SOOT_BOOTSTRAP_KEY`.
-          """
-        else
-          """
-
-          Bootstrap credentials NOT baked. The DSL defaults to reading
-          from `/etc/soot/bootstrap.{pem,key}`; either:
-
-            * Re-run with `--bootstrap-cert <path> --bootstrap-key <path>`
-              to bake them into the firmware via `rootfs_overlay/`.
-            * Set `SOOT_BOOTSTRAP_CERT` / `SOOT_BOOTSTRAP_KEY` at runtime
-              to point at writable paths on your target.
-          """
-        end
+        The device reads its credentials from `/etc/soot/`:
+        #{Enum.map_join(present, "", fn {_, file} -> "  * `#{file}` — baked in via `rootfs_overlay/etc/soot/#{file}`\n" end)}\
+        #{Enum.map_join(missing, "", fn {_, file} -> "  * `#{file}` — NOT provided\n" end)}\
+        """ <>
+          if missing == [] do
+            ""
+          else
+            """
+            Re-run with `--bootstrap-cert <path> --bootstrap-key <path>
+            --trust-pem <path>` to bake the missing files into the
+            firmware, or provision them onto the device. Without the
+            trust chain nothing connects: every server is verified.
+            """
+          end
 
       tests_lines =
         if options[:tests] do
           """
-            * `test/#{app_name}/device_test.exs` — host-side smoke tests.
+            * `test/#{app_name}/device_test.exs` — host-side tests; they
+              boot the device against an in-process backend.
             * `test/#{app_name}/qemu_test.exs` — QEMU integration tests
               (tagged `:qemu`, skipped by default).
             * `test/support/qemu.ex` — `#{inspect(qemu_module)}`, the
@@ -664,26 +771,33 @@ if Code.ensure_loaded?(Igniter) do
       soot_device installed.
 
       Generated:
-        * `lib/#{app_name}/device.ex` — the `SootDevice` DSL module.
-          Fill in `identity`, `shadow`, `commands`, and `telemetry`
-          blocks. Compile-time URLs are placeholders; the runtime
-          values come from `:#{app_name}` Application env via
-          `<App>.SootDeviceConfig.device_opts/0`.
+        * `lib/#{app_name}/device.ex` — the `SootDevice` DSL module:
+          identity, MQTT, a shadow handler and reports, a `ping`
+          command and telemetry streams. Compile-time URLs are
+          placeholders; the runtime values come from `:#{app_name}`
+          Application env via `<App>.SootDeviceConfig.device_opts/1`.
         * `lib/#{app_name}/soot_device_config.ex` — config helper.
       #{tests_lines}  * `{#{inspect(device_module)}, ...}` is now in your application
           supervision tree.
         * `config/config.exs` seeded with placeholder
           `:#{app_name}, :contract_url` etc., env-overridable via
           `#{env_prefix}_CONTRACT_URL`, `#{env_prefix}_ENROLL_URL`,
-          `#{env_prefix}_SERIAL`, `#{env_prefix}_PERSISTENCE_DIR`.
+          `#{env_prefix}_SERIAL`, `#{env_prefix}_MQTT_HOST`,
+          `#{env_prefix}_MQTT_PORT`, `#{env_prefix}_PERSISTENCE_DIR`, and
+          `SOOT_ENROLLMENT_TOKEN`.
       #{bootstrap_lines}
       Next steps:
 
         1. Set `#{env_prefix}_CONTRACT_URL` and friends to your Soot
-           backend URLs.
-        2. Boot the app — the device supervisor starts Mobius,
-           enrollment, contract refresh and telemetry. Stream schemas
-           arrive with the contract bundle; nothing is uploaded before.
+           backend URLs, `SOOT_ENROLLMENT_TOKEN` to the device's
+           enrollment token, and `#{env_prefix}_MQTT_HOST` to the broker.
+           For MQTT also add `{:emqtt, "~> 1.16"}` to your deps (the
+           client is an optional dependency).
+        2. Boot the app on the target. The device supervisor starts
+           Mobius, enrolls, fetches the contract, connects to the
+           broker and uploads telemetry. Stream schemas arrive with the
+           contract bundle; nothing is uploaded before, nor before the
+           clock is set.
       #{qemu_lines}\
       """)
     end

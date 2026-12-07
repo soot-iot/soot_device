@@ -58,6 +58,9 @@ jobs:
       - run: mix credo --strict
       - run: mix sobelow
       - run: mix test
+      # Runs the installer against a fresh project and that project's
+      # generated tests.
+      - run: mix test --only install_e2e
       - run: mix dialyzer --format github
 
   ci-required:

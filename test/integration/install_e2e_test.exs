@@ -6,7 +6,11 @@ defmodule SootDevice.InstallE2ETest do
   `soot_device` checkout via a path-dep, runs the installer (which
   composes `mix soot_device.gen.tests` by default), and finally runs
   `mix test` inside the generated project. The test passes only if
-  the scaffolded host-side suite passes.
+  the generated project compiles without warnings and its scaffolded
+  host-side suite passes. That suite boots the generated device against
+  an in-process backend: enrollment, contract, MQTT shadow and
+  commands, a batch and an immediate telemetry stream, Mobius and
+  health.
 
   Tagged `:install_e2e` and excluded from the default test run by
   `test/test_helper.exs`. Opt in with:
@@ -53,6 +57,20 @@ defmodule SootDevice.InstallE2ETest do
 
     run_step!(["deps.get"], cd: project_path, label: "deps.get (post-install)")
 
+    {compile_output, compile_code} =
+      System.cmd("mix", ["compile", "--warnings-as-errors"],
+        cd: project_path,
+        stderr_to_stdout: true,
+        env: [{"MIX_ENV", "test"}]
+      )
+
+    assert compile_code == 0, """
+    The generated project does not compile cleanly.
+
+    --- mix compile --warnings-as-errors ---
+    #{compile_output}
+    """
+
     {output, code} =
       System.cmd("mix", ["test"],
         cd: project_path,
@@ -68,6 +86,21 @@ defmodule SootDevice.InstallE2ETest do
     --- mix test ---
     #{output}
     """
+
+    refute output =~ "warning:", """
+    The generated project's tests emit compiler warnings.
+
+    --- mix test ---
+    #{output}
+    """
+
+    # the device was booted in both generated suites
+    assert output =~ ~r/\d+ tests?, 0 failures|Result: \d+ passed/
+
+    for generated <- ["device_test.exs", "telemetry_test.exs"] do
+      assert File.read!(Path.join([project_path, "test", @app_name, generated])) =~
+               "booted"
+    end
 
     # The scaffolded qemu_test.exs is excluded by default. Verify the
     # generator wrote the file as a sanity check.

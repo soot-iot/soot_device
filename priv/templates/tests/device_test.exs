@@ -1,12 +1,18 @@
 defmodule MyDevice.DeviceTest do
   @moduledoc """
-  Host-side unit tests for `MyDevice.Device`.
+  Host-side tests for `MyDevice.Device`.
 
-  Exercises the static shape of the SootDevice DSL module: the
-  generated `__soot_device_opts__/0` reflects the compile-time
-  options, `child_spec/1` returns a valid Supervisor child spec, and
-  `MyDevice.SootDeviceConfig.device_opts/1` reads from the operator's
-  application env.
+  The first group boots the device against an in-process backend
+  (`SootDeviceProtocol.Test.Backend`) and an in-memory MQTT transport,
+  and checks what it is there to do: it enrolls with its bootstrap
+  certificate, fetches and verifies the contract bundle, applies a
+  desired shadow value through its handler, publishes its reported
+  state, answers a command, records its self-metrics in Mobius and
+  reports its health.
+
+  The rest covers the static shape of the DSL module and
+  `MyDevice.SootDeviceConfig`, which reads the runtime configuration
+  from the application env.
 
   These tests run in `mix test` without QEMU. The QEMU integration
   variant lives in `qemu_test.exs` and is gated on `:qemu`.
@@ -15,9 +21,141 @@ defmodule MyDevice.DeviceTest do
   re-running the generator will not overwrite it.
   """
 
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   alias MyDevice.Device
+  alias SootDevice.Runtime
+  alias SootDeviceProtocol.{Contract, Enrollment, MQTT, Shadow, Storage}
+  alias SootDeviceProtocol.MQTT.Transport.Test, as: TestTransport
+  alias SootDeviceProtocol.Test.{Backend, PKI, PlugHTTP}
+
+  @serial "TEST-SERIAL-0001"
+  @topics "tenants/_/devices/" <> @serial
+
+  describe "the device, booted against an in-process backend" do
+    setup do
+      dir = Path.join(System.tmp_dir!(), "my_device_test_#{System.unique_integer([:positive])}")
+      File.mkdir_p!(dir)
+      on_exit(fn -> File.rm_rf!(dir) end)
+
+      # What the backend operator provisions: a CA the device trusts
+      # and a bootstrap certificate to enroll with.
+      ca = PKI.build_ca()
+      bootstrap = PKI.issue(ca, "/CN=bootstrap")
+      {:ok, backend} = Backend.start(ca: ca, token: "ENROLL-TOKEN")
+      storage = Storage.Memory.open!()
+
+      start_supervised!(
+        {Device,
+         serial: @serial,
+         contract_url: "https://backend.test/.well-known/soot/contract",
+         enroll_url: "https://backend.test/enroll",
+         storage: storage,
+         enrollment_token: "ENROLL-TOKEN",
+         bootstrap_cert: bootstrap.cert_pem,
+         bootstrap_key: bootstrap.key_pem,
+         trust_pems: [ca.cert_pem],
+         http_client: PlugHTTP,
+         http_opts: [plug: {Backend, backend: backend}],
+         mqtt: [
+           transport: TestTransport,
+           transport_opts: [host: "mqtt.backend.test", notify: self()]
+         ],
+         mobius: [persistence_dir: dir, self_metrics_interval: {1, :second}]}
+      )
+
+      assert_receive {:test_transport_connected, mqtt}, 5_000
+      {:ok, backend: backend, mqtt: mqtt, storage: storage, ca: ca}
+    end
+
+    test "enrolls and stores its operational identity", ctx do
+      wait_until(fn -> Enrollment.enrolled?(Runtime.name(Device, :enrollment)) end)
+
+      assert Backend.enrolled(ctx.backend) == [@serial]
+
+      assert {:ok, %{device_id: @serial, cert_pem: "-----BEGIN CERTIFICATE" <> _}} =
+               Enrollment.read_identity(ctx.storage)
+    end
+
+    test "fetches the contract bundle and verifies its signature" do
+      contract = Runtime.name(Device, :contract)
+      wait_until(fn -> match?({:ok, _}, Contract.Refresh.current(contract)) end)
+
+      assert {:ok, %Contract.Bundle{fingerprint: fingerprint}} = Contract.Refresh.current(contract)
+      assert is_binary(fingerprint)
+    end
+
+    test "MQTT is set up to connect to the broker as the enrolled device", ctx do
+      %{transport_opts: opts} = :sys.get_state(Runtime.name(Device, :mqtt))
+
+      assert opts[:host] == "mqtt.backend.test"
+      assert opts[:port] == 8883
+      assert opts[:trust_pems] == [ctx.ca.cert_pem]
+      # the certificate is read from here on every connect
+      assert opts[:storage] == ctx.storage
+    end
+
+    test "applies desired shadow state through its handler and reports back", ctx do
+      shadow = Runtime.name(Device, :shadow)
+
+      wait_until(fn -> Map.has_key?(Shadow.Sync.current(shadow), "firmware_version") end)
+      wait_until(fn -> is_integer(Shadow.Sync.current(shadow)["uptime_s"]) end)
+
+      deliver(ctx.mqtt, @topics <> "/shadow/desired", ~s({"identify":true}))
+      wait_until(fn -> Shadow.Sync.current(shadow)["identify"] == true end)
+
+      # handle_identify/2 refuses anything but a boolean
+      deliver(ctx.mqtt, @topics <> "/shadow/delta", ~s({"identify":"loudly"}))
+      deliver(ctx.mqtt, @topics <> "/shadow/delta", ~s({"other":1}))
+      wait_until(fn -> Shadow.Sync.current(shadow)["other"] == 1 end)
+      assert Shadow.Sync.current(shadow)["identify"] == true
+
+      assert Enum.any?(TestTransport.published(ctx.mqtt), fn message ->
+               message.topic == @topics <> "/shadow/reported" and
+                 match?(%{"identify" => true}, Jason.decode!(message.payload))
+             end)
+    end
+
+    test "answers the ping command", ctx do
+      message =
+        MQTT.Message.new(@topics <> "/cmd/ping", "",
+          response_topic: "replies/ping",
+          correlation_data: "abc"
+        )
+
+      TestTransport.deliver(ctx.mqtt, message)
+
+      wait_until(fn ->
+        Enum.any?(TestTransport.published(ctx.mqtt), &(&1.topic == "replies/ping"))
+      end)
+
+      assert %MQTT.Message{payload: "pong", correlation_data: "abc"} =
+               Enum.find(TestTransport.published(ctx.mqtt), &(&1.topic == "replies/ping"))
+    end
+
+    test "records self-metrics in Mobius and reports its health" do
+      assert {:ok, %{level: level}} = Device.health()
+      assert level in [:ok, :watch, :degraded, :critical]
+
+      wait_until(fn ->
+        match?(
+          {:ok, [_ | _]},
+          Mobius.Data.summary_windows("soot_device.vm.memory_kb", %{}, last: 60)
+        )
+      end)
+    end
+
+    defp deliver(mqtt, topic, payload),
+      do: TestTransport.deliver(mqtt, MQTT.Message.new(topic, payload))
+
+    defp wait_until(fun, attempts \\ 100) do
+      cond do
+        fun.() -> :ok
+        attempts == 0 -> flunk("condition not met in time")
+        true -> Process.sleep(100) && wait_until(fun, attempts - 1)
+      end
+    end
+  end
 
   describe "DSL module shape" do
     test "exposes __soot_device_opts__/0 with contract_url, enroll_url, and serial" do
@@ -49,6 +187,9 @@ defmodule MyDevice.DeviceTest do
               :contract_url,
               :enroll_url,
               :serial,
+              :enrollment_token,
+              :mqtt_host,
+              :mqtt_port,
               :operational_storage,
               :persistence_dir
             ],
@@ -59,6 +200,9 @@ defmodule MyDevice.DeviceTest do
       Application.put_env(:my_device, :contract_url, "https://test.local/.well-known/soot/contract")
       Application.put_env(:my_device, :enroll_url, "https://test.local/enroll")
       Application.put_env(:my_device, :serial, "TEST-SERIAL-0001")
+      Application.put_env(:my_device, :enrollment_token, "TOKEN")
+      Application.put_env(:my_device, :mqtt_host, nil)
+      Application.put_env(:my_device, :mqtt_port, 8883)
       Application.put_env(:my_device, :operational_storage, :memory)
       Application.put_env(:my_device, :persistence_dir, System.tmp_dir!())
 
@@ -78,6 +222,21 @@ defmodule MyDevice.DeviceTest do
       assert Keyword.fetch!(opts, :contract_url) == "https://test.local/.well-known/soot/contract"
       assert Keyword.fetch!(opts, :enroll_url) == "https://test.local/enroll"
       assert Keyword.fetch!(opts, :serial) == "TEST-SERIAL-0001"
+    end
+
+    test "device_opts/1 turns MQTT on once a broker host is configured" do
+      assert Keyword.fetch!(MyDevice.SootDeviceConfig.device_opts(), :mqtt) == false
+
+      Application.put_env(:my_device, :mqtt_host, "mqtt.test.local")
+
+      assert Keyword.fetch!(MyDevice.SootDeviceConfig.device_opts(), :mqtt) ==
+               [transport_opts: [host: "mqtt.test.local", port: 8883]]
+    end
+
+    test "device_opts/1 keeps Mobius history under the persistence dir" do
+      opts = MyDevice.SootDeviceConfig.device_opts()
+      assert opts[:mobius][:persistence_dir] == Path.join(System.tmp_dir!(), "mobius")
+      assert opts[:enrollment_token] == "TOKEN"
     end
 
     test "device_opts/1 lets caller-supplied overrides win" do

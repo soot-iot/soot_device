@@ -1,12 +1,13 @@
 ExUnit.start(
   capture_log: true,
   exclude: [
-    # QEMU integration tests for the soot_device library itself;
-    # require `qemu-system-aarch64` + a built firmware image.
-    :qemu,
     # Generates a fresh project via `mix new`, runs `mix
     # soot_device.install`, and runs `mix test` inside the generated
-    # project. Slow (~30s); opt in with `--include install_e2e`.
-    :install_e2e
+    # project. Slow (about a minute); run with `--only install_e2e`.
+    :install_e2e,
+    # The same in a generated Nerves project, then builds its firmware
+    # and boots it in QEMU. Needs nerves_bootstrap, fwup and
+    # qemu-system-aarch64; takes several minutes.
+    :qemu
   ]
 )

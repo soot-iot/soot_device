@@ -13,14 +13,16 @@ defmodule Mix.Tasks.SootDevice.InstallTest do
                tests: :boolean,
                yes: :boolean,
                bootstrap_cert: :string,
-               bootstrap_key: :string
+               bootstrap_key: :string,
+               trust_pem: :string
              ]
 
       assert info.aliases == [
                y: :yes,
                e: :example,
                c: :bootstrap_cert,
-               k: :bootstrap_key
+               k: :bootstrap_key,
+               t: :trust_pem
              ]
 
       # gen.tests does the test/QEMU/vm.args/target.exs scaffolding;
@@ -333,14 +335,17 @@ defmodule Mix.Tasks.SootDevice.InstallTest do
       path
     end
 
-    test "device.ex defaults bootstrap_*_path to /etc/soot/" do
+    test "device.ex reads bootstrap credentials and the trust chain from /etc/soot/" do
       result =
         test_project(files: %{})
         |> Igniter.compose_task("soot_device.install", [])
 
       diff = diff(result, only: "lib/test/device.ex")
-      assert diff =~ ~s|"SOOT_BOOTSTRAP_CERT", "/etc/soot/bootstrap.pem"|
-      assert diff =~ ~s|"SOOT_BOOTSTRAP_KEY", "/etc/soot/bootstrap.key"|
+      assert diff =~ ~s|bootstrap_cert_path("/etc/soot/bootstrap.pem")|
+      assert diff =~ ~s|bootstrap_key_path("/etc/soot/bootstrap.key")|
+      assert diff =~ ~s|trust_pem_path("/etc/soot/trust.pem")|
+      # paths in the DSL are compile-time values, not environment lookups
+      refute diff =~ "System.get_env"
     end
 
     test "without --bootstrap-cert flags, no rootfs_overlay files are baked" do
@@ -389,6 +394,22 @@ defmodule Mix.Tasks.SootDevice.InstallTest do
       assert key_diff =~ "FAKEKEY"
     end
 
+    test "--trust-pem bakes the trust chain into rootfs_overlay" do
+      trust_path =
+        write_pem!("ca.pem", "-----BEGIN CERTIFICATE-----\nCA\n-----END CERTIFICATE-----\n")
+
+      result =
+        test_project(files: %{})
+        |> Igniter.compose_task("soot_device.install", ["--trust-pem", trust_path])
+
+      assert_creates(result, "rootfs_overlay/etc/soot/trust.pem")
+      assert diff(result, only: "rootfs_overlay/etc/soot/trust.pem") =~ "CA"
+
+      notices = Enum.join(result.notices, "\n")
+      assert notices =~ "`trust.pem` — baked in"
+      assert notices =~ "`bootstrap.pem` — NOT provided"
+    end
+
     test "warns when only one of --bootstrap-cert / --bootstrap-key is given" do
       cert_path = write_pem!("bootstrap.pem", "x")
 
@@ -406,7 +427,7 @@ defmodule Mix.Tasks.SootDevice.InstallTest do
     end
 
     test "raises when --bootstrap-cert path does not exist" do
-      assert_raise Mix.Error, ~r/path does not exist/, fn ->
+      assert_raise Mix.Error, ~r/does not exist/, fn ->
         test_project(files: %{})
         |> Igniter.compose_task("soot_device.install", [
           "--bootstrap-cert",
@@ -455,8 +476,10 @@ defmodule Mix.Tasks.SootDevice.InstallTest do
       baked_notices = Enum.join(with_baked.notices, "\n")
       bare_notices = Enum.join(without_baked.notices, "\n")
 
-      assert baked_notices =~ "baked into the firmware"
-      assert bare_notices =~ "NOT baked"
+      assert baked_notices =~ "`bootstrap.pem` — baked in"
+      assert baked_notices =~ "`bootstrap.key` — baked in"
+      assert baked_notices =~ "`trust.pem` — NOT provided"
+      assert bare_notices =~ "`bootstrap.pem` — NOT provided"
     end
   end
 end

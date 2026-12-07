@@ -54,6 +54,20 @@ defmodule MyDevice.QEMUTest do
     assert QEMU.rpc(qemu, Code, :ensure_loaded?, [MyDevice.Device]) == true
   end
 
+  test "the device supervisor is running, with Mobius and health detection", %{qemu: qemu} do
+    assert is_pid(QEMU.rpc(qemu, Process, :whereis, [MyDevice.Device]))
+
+    children = QEMU.rpc(qemu, Supervisor, :which_children, [MyDevice.Device])
+    ids = Enum.map(children, &elem(&1, 0))
+    assert Mobius in ids
+    assert SootDeviceProtocol.Enrollment in ids
+    assert SootDeviceProtocol.Contract.Refresh in ids
+    assert Enum.all?(children, fn {_id, pid, _type, _modules} -> is_pid(pid) end)
+
+    assert {:ok, %{level: level}} = QEMU.rpc(qemu, MyDevice.Device, :health, [])
+    assert level in [:ok, :watch, :degraded, :critical]
+  end
+
   test "device DSL module exposes its compile-time opts on the device", %{qemu: qemu} do
     opts = QEMU.rpc(qemu, MyDevice.Device, :__soot_device_opts__, [])
     assert is_list(opts)
