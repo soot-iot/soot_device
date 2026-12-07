@@ -133,8 +133,12 @@ defmodule Mix.Tasks.SootDevice.Gen.TestsTest do
       assert diff =~ "defmodule Test.QEMU"
       assert diff =~ "@cookie :test_test_cookie"
       assert diff =~ "qemu-system-aarch64"
-      assert diff =~ "hostfwd=tcp::4369-:4369"
-      assert diff =~ "hostfwd=tcp::9100-:9100"
+      # no host EPMD and no fixed host port: a peer node dials the
+      # forwarded distribution port directly
+      assert diff =~ "-erl_epmd_port"
+      assert diff =~ "little_loader.elf"
+      refute diff =~ "4369"
+      assert diff =~ "@guest_dist_port 9100"
     end
   end
 

@@ -25,28 +25,34 @@ distinctive enough that there are no collisions across the templates.
 
 ## What's covered
 
-- `device_test.exs` — host-side unit tests for `<App>.Device`. Asserts
-  the SootDevice DSL module compiles, exports `__soot_device_opts__/0`
-  with the configured contract URL / enroll URL / serial, and that
-  `child_spec/1` returns a valid Supervisor child spec map. Run with
-  `mix test`.
+- `device_test.exs` — host-side tests for `<App>.Device`. Boots the
+  device against `SootDeviceProtocol.Test.Backend` and an in-memory
+  MQTT transport and checks enrollment, the contract bundle, the
+  shadow handler and reports, the `ping` command, Mobius and health;
+  then the static shape of the DSL module and `<App>.SootDeviceConfig`.
+  Run with `mix test`.
 
 - `telemetry_test.exs` — copied only under `--example`. Covers the
-  `<App>.Telemetry.SystemHealth` samplers, the `:cpu` / `:memory` /
-  `:disk` stream declarations in `<App>.Device`, the capture of a
-  sample in Mobius, and the Arrow encoding of a row. Run with
-  `mix test`.
+  `<App>.Telemetry.SystemHealth` samplers, the stream declarations in
+  `<App>.Device`, the capture of a sample in Mobius, the Arrow encoding
+  of a row, and uploads from the booted device: a `:cpu` batch and an
+  immediate `:outdoor_temperature` row. Run with `mix test`.
 
 - `qemu_test.exs` — QEMU integration tests tagged `@moduletag :qemu`.
   Boots the firmware image, connects to it over Erlang distribution,
-  and asserts the operator's application + DSL module are loaded on
-  the device. Run with `mix test --include qemu` after building the
-  firmware (`MIX_TARGET=qemu_aarch64 mix firmware`).
+  and asserts that the operator's application and the device
+  supervisor (Mobius, enrollment, contract refresh, health) run on the
+  device. Run with `mix test --include qemu` after building the
+  firmware (`MIX_TARGET=qemu_aarch64 MIX_ENV=test mix firmware`).
 
 - `qemu.ex` — `<App>.QEMU` helper that the QEMU integration test
-  uses. Locates the firmware image, launches `qemu-system-aarch64`
-  with user-mode networking + EPMD/dist port forwards, and exposes
-  `boot/1`, `stop/1`, and `rpc/4`.
+  uses. Locates the firmware image and the Nerves system's
+  `little_loader.elf`, launches `qemu-system-aarch64` with user-mode
+  networking and a forward from a free host port to the guest's
+  distribution port, reaches the device through a `:peer` node (no
+  EPMD involved), and exposes `boot/1`, `stop/1`, and `rpc/4`. This
+  file is the helper's only source; `soot_device`'s own tests compile
+  it from here.
 
 - `vm_args.eex` — `rel/vm.args.eex` baking long-name distribution
   + the cookie into the firmware so the QEMU test process can

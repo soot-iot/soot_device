@@ -307,7 +307,11 @@ defmodule Mix.Tasks.SootDevice.InstallTest do
       assert diff =~ "@spec boot(keyword())"
       assert diff =~ "@spec rpc"
       assert diff =~ "qemu-system-aarch64"
-      assert diff =~ "hostfwd=tcp::4369-:4369"
+      # no host EPMD and no fixed host port: a peer node dials the
+      # forwarded distribution port directly
+      assert diff =~ "-erl_epmd_port"
+      assert diff =~ "little_loader.elf"
+      refute diff =~ "4369"
     end
 
     test "scaffolded helper is operator-owned (idempotent skip on re-run)" do

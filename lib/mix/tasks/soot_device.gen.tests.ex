@@ -173,7 +173,7 @@ if Code.ensure_loaded?(Igniter) do
     end
 
     # Pin Erlang distribution to port 9100 in target builds so the
-    # QEMU port forward (`hostfwd=tcp::9100-:9100`) lines up.
+    # QEMU helper can forward a host port to it.
     # Idempotent — re-running the generator no-ops once both keys
     # are set.
     defp patch_target_dist_config(igniter) do

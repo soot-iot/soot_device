@@ -23,6 +23,8 @@ defmodule MyDevice.QEMUTest do
   use ExUnit.Case, async: false
 
   @moduletag :qemu
+  # booting the image takes longer than ExUnit's default minute
+  @moduletag timeout: 180_000
 
   alias MyDevice.QEMU
 

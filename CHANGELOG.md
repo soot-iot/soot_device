@@ -52,6 +52,14 @@ Initial public release. Declarative DSL on top of `soot_device_protocol`.
   Mobius, health) and its generated tests boot it against
   `SootDeviceProtocol.Test.Backend`. `--trust-pem` bakes the trust
   chain next to the bootstrap credentials.
+* The generated QEMU helper works with the stock
+  `nerves_system_qemu_aarch64`: it boots the system's
+  `little_loader.elf`, and reaches the device through a `:peer` node
+  on a free forwarded port instead of sharing the guest's EPMD on the
+  host's port 4369 (which failed whenever the host ran an EPMD). The
+  helper has one source, `priv/templates/tests/qemu.ex`.
+  `mix test --only qemu` builds a firmware in a generated Nerves
+  project and runs the generated QEMU suite against it.
 * Identity files that do not exist are logged and treated as absent
   instead of stopping the device; `:bootstrap_cert` / `:bootstrap_key`
   start options take the PEMs directly.

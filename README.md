@@ -299,6 +299,21 @@ an in-process backend. `mix test --only install_e2e` (excluded by default, run
 in CI) generates a project with the installer in a temporary directory,
 compiles it with warnings as errors and runs its generated tests.
 
-The QEMU helper has one source, `priv/templates/tests/qemu.ex`; this library
-is not a firmware, so booting is tested in a generated Nerves project (see
-"QEMU" below).
+### QEMU
+
+The QEMU helper has one source, `priv/templates/tests/qemu.ex`, which the
+generator copies into a project as `<App>.QEMU`. This library is not a
+firmware, so booting is tested where there is one: `mix test --only qemu`
+(excluded by default) generates a Nerves project for the stock
+`nerves_system_qemu_aarch64`, installs into it, builds the firmware and runs
+the generated QEMU suite, which boots the image and checks over Erlang
+distribution that the application and the device supervisor (Mobius,
+enrollment, contract refresh, health) run on the device. It needs the
+`nerves_bootstrap` archive, `fwup`, `qemu-system-aarch64` and an SSH public
+key in `~/.ssh`, downloads the Nerves system and toolchain on first use, and
+takes several minutes without KVM. It is not run in CI.
+
+The helper boots the system's `little_loader.elf` as `mix nerves.gen.qemu`
+does, forwards a free host port to the guest's distribution port, and reaches
+the device through a `:peer` node started with `-erl_epmd_port`, so it does
+not depend on (or collide with) an EPMD running on the host.

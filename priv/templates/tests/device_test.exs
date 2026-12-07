@@ -167,6 +167,7 @@ defmodule MyDevice.DeviceTest do
     end
 
     test "exports child_spec/1, child_specs/1, and start_link/1" do
+      Code.ensure_loaded!(Device)
       assert function_exported?(Device, :child_spec, 1)
       assert function_exported?(Device, :child_specs, 1)
       assert function_exported?(Device, :start_link, 1)

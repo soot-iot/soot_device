@@ -8,7 +8,8 @@ Runs on Nerves: keep it pure Elixir, no NIFs, no heavy dependencies.
 - `lib/soot_device.ex` — `use SootDevice`, plus `report/3`, `measure/3`,
   `health/1`.
 - `lib/soot_device/dsl/` — one module per DSL section (`identity` lives in
-  `extension.ex`): `shadow`, `commands`, `telemetry`, `mobius`, `health`.
+  `extension.ex`): `mqtt`, `shadow`, `commands`, `telemetry`, `mobius`,
+  `health`.
 - `lib/soot_device/transformers/` — compile-time validation of the
   `telemetry` and `health` blocks (hard errors).
 - `lib/soot_device/runtime.ex` — turns a device module into child specs.
@@ -28,7 +29,13 @@ Runs on Nerves: keep it pure Elixir, no NIFs, no heavy dependencies.
   it.
 - When the DSL changes, update the installer output, the templates under
   `priv/templates/tests/`, their tests in `test/mix/tasks/`, and the README.
-  `mix test --include install_e2e` generates a project and runs its tests.
+  `mix test --only install_e2e` generates a project, compiles it with warnings
+  as errors and runs its generated tests, which boot the generated device
+  against `SootDeviceProtocol.Test.Backend`; CI runs it. `mix test --only
+  qemu` does the same in a Nerves project and boots its firmware in QEMU.
+- The QEMU helper has one source, `priv/templates/tests/qemu.ex`.
+- `emqtt` is not a dependency here (it brings the quicer NIF); a device that
+  uses the `mqtt` block adds it.
 - mobius, arrow and mobius_smarts are tracked from GitHub `main`. Read their
   source under `deps/` before relying on an API.
 - Everything CI runs must pass with no warnings: `mix deps.unlock

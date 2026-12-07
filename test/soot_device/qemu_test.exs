@@ -6,8 +6,8 @@ defmodule SootDevice.QEMUTest do
 
   This library is not a firmware, so nothing can be booted from here:
   these tests cover the helper's prerequisite checks. Booting is tested
-  where there is a firmware, in the generated project
-  (`test/integration/install_e2e_test.exs`, tag `:qemu`).
+  where there is a firmware: in a generated Nerves project
+  (`test/integration/qemu_e2e_test.exs`, tag `:qemu`).
   """
 
   use ExUnit.Case, async: false
@@ -24,6 +24,7 @@ defmodule SootDevice.QEMUTest do
     assert function_exported?(qemu, :boot, 1)
     assert function_exported?(qemu, :rpc, 4)
     assert function_exported?(qemu, :stop, 1)
+    assert function_exported?(qemu, :bootloader_path, 0)
   end
 
   test "available?/0 names the missing prerequisite", %{qemu: qemu} do
@@ -37,7 +38,7 @@ defmodule SootDevice.QEMUTest do
         assert result == {:error, :firmware_not_built}
 
       true ->
-        assert result == :ok
+        assert result in [:ok, {:error, :bootloader_not_found}]
     end
   end
 
