@@ -1,3 +1,41 @@
+# soot_device
+
+Declarative device definition (a Spark DSL) on top of `soot_device_protocol`.
+Runs on Nerves: keep it pure Elixir, no NIFs, no heavy dependencies.
+
+## Layout
+
+- `lib/soot_device.ex` — `use SootDevice`, plus `report/3`, `measure/3`,
+  `health/1`.
+- `lib/soot_device/dsl/` — one module per DSL section (`identity` lives in
+  `extension.ex`): `shadow`, `commands`, `telemetry`, `mobius`, `health`.
+- `lib/soot_device/transformers/` — compile-time validation of the
+  `telemetry` and `health` blocks (hard errors).
+- `lib/soot_device/runtime.ex` — turns a device module into child specs.
+  Protocol components come from `SootDeviceProtocol.Supervisor.children/1`.
+- `lib/soot_device/{sampler,self_metrics,shadow_reporter}.ex` — the processes
+  the DSL starts besides the protocol components.
+- `lib/mix/tasks/` and `priv/templates/tests/` — the Igniter installer, the
+  test generator and the files it copies into a user's project.
+
+## Rules of the road
+
+- Mobius is the only store for numeric data; values enter it as telemetry
+  events. Do not add another buffer or database.
+- The application layer (this repo) decides what is batched and what is
+  immediate; `soot_device_protocol` implements both.
+- A DSL option must do something. If the runtime does not act on it, remove
+  it.
+- When the DSL changes, update the installer output, the templates under
+  `priv/templates/tests/`, their tests in `test/mix/tasks/`, and the README.
+  `mix test --include install_e2e` generates a project and runs its tests.
+- mobius, arrow and mobius_smarts are tracked from GitHub `main`. Read their
+  source under `deps/` before relying on an API.
+- Everything CI runs must pass with no warnings: `mix deps.unlock
+  --check-unused`, `mix deps.audit`, `mix format --check-formatted`,
+  `mix compile --warnings-as-errors`, `mix credo --strict`, `mix sobelow`,
+  `mix test`, `mix dialyzer`.
+
 <!-- usage-rules-start -->
 <!-- spark-start -->
 ## spark usage
