@@ -7,7 +7,10 @@
   format: "txt",
   out: "",
   threshold: "low",
-  ignore: ["Traversal.FileModule"],
+  # DOS.ModuleConcat: SootDevice.Runtime.name/2 builds process names
+  #   from the device module (a compile-time module) and a fixed set of
+  #   component names, never from runtime input.
+  ignore: ["Traversal.FileModule", "DOS.ModuleConcat"],
   ignore_files: [],
   details: nil,
   all_details: nil,

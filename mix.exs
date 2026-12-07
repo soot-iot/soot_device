@@ -2,13 +2,13 @@ defmodule SootDevice.MixProject do
   use Mix.Project
 
   @version "0.1.0"
-  @source_url "https://github.com/lawik/soot_device"
+  @source_url "https://github.com/soot-iot/soot_device"
 
   def project do
     [
       app: :soot_device,
       version: @version,
-      elixir: "~> 1.16",
+      elixir: "~> 1.18",
       elixirc_paths: elixirc_paths(Mix.env()),
       start_permanent: Mix.env() == :prod,
       consolidate_protocols: Mix.env() == :prod,
@@ -35,7 +35,8 @@ defmodule SootDevice.MixProject do
   defp aliases do
     [
       format: "format --migrate",
-      credo: "credo --strict"
+      credo: "credo --strict",
+      sobelow: "sobelow --config"
     ]
   end
 
@@ -70,18 +71,25 @@ defmodule SootDevice.MixProject do
 
   defp deps do
     [
-      {:spark, "~> 2.6"},
-      {:jason, "~> 1.4"},
+      {:spark, "~> 2.7"},
       {:soot_device_protocol, github: "soot-iot/soot_device_protocol", branch: "main"},
+      # The on-device store (also a dependency of soot_device_protocol
+      # and mobius_smarts, which both track main).
+      {:mobius, github: "mobius-home/mobius", branch: "main"},
+      {:telemetry, "~> 1.4"},
+      {:telemetry_metrics, "~> 1.2"},
+      # On-device health detection over the Mobius history. Pulls in nx
+      # (pure Elixir with the default binary backend).
+      {:mobius_smarts, github: "lawik/mobius_smarts", branch: "main"},
       # Optional installer tooling — only loaded when the consumer is
       # running `mix igniter.install soot_device`.
-      {:igniter, "~> 0.6", optional: true},
+      {:igniter, "~> 0.9", optional: true},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
       {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false},
-      {:ex_doc, "~> 0.34", only: [:dev], runtime: false},
+      {:ex_doc, "~> 0.40", only: [:dev], runtime: false},
       {:mix_audit, "~> 2.1", only: [:dev, :test], runtime: false},
-      {:sobelow, "~> 0.13", only: [:dev, :test], runtime: false},
-      {:usage_rules, "~> 1.2", only: [:dev], runtime: false}
+      {:sobelow, "~> 0.19", only: [:dev, :test], runtime: false},
+      {:usage_rules, "~> 1.3", only: [:dev], runtime: false}
     ]
   end
 end
