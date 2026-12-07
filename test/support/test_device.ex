@@ -13,7 +13,7 @@ defmodule SootDevice.Test.TestDevice do
     on_change(:led, &__MODULE__.handle_led/2)
     on_change(:sample_rate, &__MODULE__.handle_sample_rate/2)
     report(:firmware_version, value: "0.4.2")
-    report(:uptime, every: 60_000, value: &__MODULE__.read_uptime/0)
+    report(:uptime, every: {1, :minute}, value: &__MODULE__.read_uptime/0)
   end
 
   commands do
@@ -22,15 +22,36 @@ defmodule SootDevice.Test.TestDevice do
   end
 
   telemetry do
-    stream :vibration do
-      sample(interval: 100, source: &__MODULE__.read_vibration/0)
+    stream :environment do
+      report(:batch, every: {5, :minute}, resolution: {1, :minute})
+      metric(:temperature_c, :last_value)
+      metric(:humidity, :summary, "sensor.environment.humidity", stat: :average)
+      metric(:humidity_sd, :summary, "sensor.environment.humidity", stat: :std_dev)
+      metric(:door_opens, :counter, "door.opened.count", tags: [door: "front"])
+      constant(:site, "north")
+      sample(interval: {1, :second}, source: &__MODULE__.read_environment/0)
     end
+
+    stream :door do
+      report(:immediate)
+      metric(:opened, :counter)
+      timestamp_field(:at)
+    end
+  end
+
+  mobius do
+    instance(:soot_device_test_device)
+  end
+
+  health do
+    watch("sensor.environment.temperature_c", ceiling: 85.0)
+    trend_resolution({1, :hour})
   end
 
   def handle_led(_value, _meta), do: :ok
   def handle_sample_rate(_value, _meta), do: :ok
   def handle_reboot(_payload, _meta), do: :ok
   def handle_read_config(_payload, _meta), do: {:reply, "{}"}
-  def read_vibration, do: %{"x" => 1.0}
+  def read_environment, do: %{temperature_c: 21.5, humidity: 40}
   def read_uptime, do: 42
 end

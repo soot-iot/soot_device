@@ -33,8 +33,6 @@ defmodule SootDevice.Test.QEMU do
   (`qemu-system-aarch64` not on PATH, or no firmware image built).
   """
 
-  require Logger
-
   defstruct [:port, :node, :tmp_dir]
 
   @type t :: %__MODULE__{port: port(), node: node(), tmp_dir: String.t()}

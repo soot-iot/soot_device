@@ -1,21 +1,24 @@
 defmodule SootDevice.RuntimeTest do
   use ExUnit.Case, async: true
 
-  alias SootDevice.Runtime
+  import ExUnit.CaptureLog
+
+  alias SootDevice.{Runtime, Sampler, SelfMetrics, ShadowReporter}
   alias SootDevice.Test.TestDevice
-  alias SootDeviceProtocol.{Commands, Contract, Enrollment, MQTT, Shadow, Telemetry}
+  alias SootDeviceProtocol.{Commands, Contract, Enrollment, MQTT, Shadow}
+  alias SootDeviceProtocol.MQTT.Transport.Test, as: TestTransport
+  alias SootDeviceProtocol.Telemetry.Pipeline
 
-  test "child_specs/2 expands a TestDevice into the expected imperative children" do
-    specs = Runtime.child_specs(TestDevice, enrollment_token: "TOKEN")
+  @mqtt [mqtt: [transport: TestTransport, transport_opts: []]]
 
-    modules = Enum.map(specs, fn {mod, _opts} -> mod end)
+  defp specs(extra \\ []),
+    do: Runtime.child_specs(TestDevice, [enrollment_token: "TOKEN"] ++ extra)
 
-    assert Enrollment in modules
-    assert Contract.Refresh in modules
-    assert Shadow.Sync in modules
-    assert Commands.Dispatcher in modules
-    assert Telemetry.Pipeline in modules
-    refute MQTT.Client in modules
+  defp ids(specs), do: Enum.map(specs, & &1.id)
+
+  defp opts_of(specs, id) do
+    %{start: {_mod, :start_link, [opts]}} = Enum.find(specs, &(&1.id == id))
+    opts
   end
 
   test "child_spec/2 returns a supervisor child spec" do
@@ -24,37 +27,230 @@ defmodule SootDevice.RuntimeTest do
     assert spec.type == :supervisor
   end
 
-  test "shadow opts wire handlers from the DSL", _ctx do
-    [_enroll | rest] = Runtime.child_specs(TestDevice, enrollment_token: "TOKEN")
-    {Shadow.Sync, opts} = Enum.find(rest, fn {mod, _} -> mod == Shadow.Sync end)
-    assert opts[:handlers][:led]
-    assert opts[:base_topic] =~ "ACME-WIDGET-0001-000001"
+  test "child_specs/2 lists Mobius first, the protocol components, samplers, and MobiusSmarts last" do
+    assert ids(specs(@mqtt)) == [
+             Mobius,
+             Enrollment,
+             MQTT.Client,
+             Contract.Refresh,
+             Shadow.Sync,
+             Commands.Dispatcher,
+             Pipeline,
+             ShadowReporter,
+             {Sampler, :environment},
+             {Sampler, SelfMetrics},
+             MobiusSmarts
+           ]
   end
 
-  test "commands opts wire DSL declarations into the dispatcher" do
-    [_enroll | rest] = Runtime.child_specs(TestDevice, enrollment_token: "TOKEN")
-    {Commands.Dispatcher, opts} = Enum.find(rest, fn {mod, _} -> mod == Commands.Dispatcher end)
-    names = Enum.map(opts[:commands], & &1.name)
-    assert "reboot" in names
-    assert "read_config" in names
+  test "without :mqtt options, shadow and commands are left out with a warning" do
+    log =
+      capture_log(fn ->
+        assert ids(specs()) == [
+                 Mobius,
+                 Enrollment,
+                 Contract.Refresh,
+                 Pipeline,
+                 {Sampler, :environment},
+                 {Sampler, SelfMetrics},
+                 MobiusSmarts
+               ]
+      end)
+
+    assert log =~ "declares shadow but was started without :mqtt"
+    assert log =~ "declares commands but was started without :mqtt"
   end
 
-  test "telemetry opts use the contract url's host as base_url" do
-    [_enroll | rest] = Runtime.child_specs(TestDevice, enrollment_token: "TOKEN")
-    {Telemetry.Pipeline, opts} = Enum.find(rest, fn {mod, _} -> mod == Telemetry.Pipeline end)
-    assert opts[:base_url] == "https://soot.example.com"
-    [{"vibration", _}] = opts[:streams]
+  test "shadow and commands options come from the DSL" do
+    specs = specs(@mqtt)
+
+    shadow = opts_of(specs, Shadow.Sync)
+    assert shadow[:handlers][:led]
+    assert shadow[:base_topic] == "tenants/_/devices/ACME-WIDGET-0001-000001/shadow"
+    assert shadow[:mqtt_client] == Runtime.name(TestDevice, :mqtt)
+
+    commands = opts_of(specs, Commands.Dispatcher)
+    assert Enum.map(commands[:commands], & &1.name) == ["reboot", "read_config"]
+
+    reporter = opts_of(specs, ShadowReporter)
+    assert reporter[:shadow] == Runtime.name(TestDevice, :shadow)
+
+    assert [%{key: :firmware_version, value: "0.4.2", every: nil}, %{key: :uptime, every: 60_000}] =
+             reporter[:reports]
   end
 
-  test "use SootDevice without :contract_url raises" do
+  test "Mobius is started with the stream, watch and self metrics, on the device's instance" do
+    mobius = opts_of(specs(mobius: [persistence_dir: "/tmp/x"]), Mobius)
+
+    assert mobius[:mobius_instance] == :soot_device_test_device
+    assert mobius[:persistence_dir] == "/tmp/x"
+    assert mobius[:autosave_interval] == 300
+    refute Keyword.has_key?(mobius, :clock)
+
+    assert opts_of(specs(mobius: [clock: SomeClock, autosave_interval: nil]), Mobius)
+           |> Keyword.take([:clock, :autosave_interval]) == [clock: SomeClock]
+
+    described = Enum.map(mobius[:metrics], &{&1.__struct__, Enum.join(&1.name, "."), &1.tags})
+
+    assert {Telemetry.Metrics.LastValue, "soot.environment.temperature_c", []} in described
+    assert {Telemetry.Metrics.Summary, "sensor.environment.humidity", []} in described
+    assert {Telemetry.Metrics.Counter, "door.opened.count", [:door]} in described
+    assert {Telemetry.Metrics.Counter, "soot.door.opened", []} in described
+    assert {Telemetry.Metrics.Summary, "sensor.environment.temperature_c", []} in described
+    assert {Telemetry.Metrics.Summary, "soot_device.vm.memory_kb", []} in described
+
+    # the two humidity fields share one Mobius metric
+    assert Enum.count(described, &(elem(&1, 1) == "sensor.environment.humidity")) == 1
+  end
+
+  test "metrics/2 appends host-supplied definitions; mobius start? false leaves Mobius out" do
+    extra = Telemetry.Metrics.last_value("host.thing.value")
+    assert extra in Runtime.metrics(TestDevice, metrics: [extra])
+
+    refute Mobius in ids(specs(mobius: [start?: false]))
+  end
+
+  test "a sub-minute batch resolution widens Mobius's per-second tier to two upload intervals" do
+    defmodule Fast do
+      use SootDevice, contract_url: "https://x/c", enroll_url: "https://x/e", serial: "s"
+
+      identity do
+        operational_storage(:memory)
+      end
+
+      telemetry do
+        stream :fast do
+          report(:batch, every: {5, :minute}, resolution: {10, :second})
+          metric(:x, :last_value)
+        end
+      end
+    end
+
+    %{start: {Mobius, :start_link, [args]}} = hd(Runtime.child_specs(Fast, []))
+    assert args[:database].second_capacity == 600
+
+    %{start: {Mobius, :start_link, [args]}} =
+      hd(Runtime.child_specs(Fast, mobius: [seconds: 90, minutes: 30]))
+
+    assert args[:database].second_capacity == 90
+    assert args[:database].minute_capacity == 30
+
+    %{start: {Mobius, :start_link, [args]}} = hd(Runtime.child_specs(TestDevice, []))
+    assert args[:database].second_capacity == 120
+  end
+
+  test "the pipeline is given each stream's mode, bindings and static columns" do
+    telemetry = opts_of(specs(), Pipeline)
+
+    assert telemetry[:base_url] == "https://soot.example.com"
+    assert telemetry[:mobius] == :soot_device_test_device
+    assert telemetry[:name] == Runtime.name(TestDevice, :telemetry)
+    assert is_function(telemetry[:on_contract_refresh], 0)
+
+    assert [{"environment", environment}, {"door", door}] = telemetry[:streams]
+
+    assert environment == %{
+             mode: :batch,
+             interval_ms: 300_000,
+             resolution_s: 60,
+             static: %{"device_id" => "ACME-WIDGET-0001-000001", "site" => "north"},
+             metrics: [
+               %{
+                 field: "temperature_c",
+                 metric: "soot.environment.temperature_c",
+                 type: :last_value,
+                 tags: %{}
+               },
+               %{
+                 field: "humidity",
+                 metric: "sensor.environment.humidity",
+                 type: {:summary, :average},
+                 tags: %{}
+               },
+               %{
+                 field: "humidity_sd",
+                 metric: "sensor.environment.humidity",
+                 type: {:summary, :std_dev},
+                 tags: %{}
+               },
+               %{
+                 field: "door_opens",
+                 metric: "door.opened.count",
+                 type: :counter,
+                 tags: %{door: "front"}
+               }
+             ]
+           }
+
+    assert door == %{
+             mode: :immediate,
+             static: %{"device_id" => "ACME-WIDGET-0001-000001"},
+             timestamp_field: :at
+           }
+  end
+
+  test "contract refresh is wired to hand bundles to the pipeline" do
+    contract = opts_of(specs(), Contract.Refresh)
+    assert contract[:url] == "https://soot.example.com/.well-known/soot/contract"
+    assert is_function(contract[:on_change], 1)
+  end
+
+  test "samplers: one per `sample`, reporting rows only for immediate streams, plus self-metrics" do
+    specs = specs()
+
+    environment = opts_of(specs, {Sampler, :environment})
+    assert environment[:event] == [:soot, :environment]
+    assert environment[:interval] == 1_000
+    assert environment[:stream] == "environment"
+    refute Keyword.has_key?(environment, :report_to)
+
+    self = opts_of(specs, {Sampler, SelfMetrics})
+    assert self[:event] == [:soot_device, :vm]
+    assert self[:interval] == 10_000
+
+    refute {Sampler, SelfMetrics} in ids(specs(mobius: [self_metrics?: false]))
+  end
+
+  test "health: a tame MobiusSmarts config over the self-metrics plus declared watches" do
+    config = Runtime.health_config(TestDevice)
+
+    assert config[:resolution] == {1, :minute}
+    assert config[:false_alarm_every] == {1, :week}
+    assert config[:novelty] == false
+    assert config[:trend_resolution] == {1, :hour}
+    assert config[:mobius_instance] == :soot_device_test_device
+
+    assert [
+             "soot_device.vm.memory_kb",
+             "soot_device.vm.process_count",
+             "soot_device.vm.run_queue",
+             declared
+           ] = config[:watch]
+
+    assert Enum.sort(declared) ==
+             [
+               ceiling: 85.0,
+               histogram: false,
+               metric: "sensor.environment.temperature_c",
+               tags: %{}
+             ]
+
+    assert %MobiusSmarts.Config{} = MobiusSmarts.Config.new!(config)
+
+    smarts = opts_of(specs(), MobiusSmarts)
+    assert smarts[:name] == Runtime.name(TestDevice, :health)
+
+    refute MobiusSmarts in ids(specs(health: false))
+    assert Runtime.health_config(TestDevice, health: false) == nil
+  end
+
+  test "use SootDevice without :contract_url or :serial raises" do
     assert_raise Spark.Options.ValidationError, ~r/contract_url/, fn ->
       defmodule BadDevice do
         use SootDevice, enroll_url: "https://x", serial: "x"
       end
     end
-  end
 
-  test "use SootDevice without :serial raises" do
     assert_raise Spark.Options.ValidationError, ~r/serial/, fn ->
       defmodule BadDevice2 do
         use SootDevice, contract_url: "https://x", enroll_url: "https://y"

@@ -22,12 +22,11 @@ defmodule SootDevice.QEMUTest do
 
   describe "available?/0" do
     test "returns :ok or {:error, reason}" do
-      case QEMU.available?() do
-        :ok -> :ok
-        {:error, :qemu_not_installed} -> :ok
-        {:error, :firmware_not_built} -> :ok
-        other -> flunk("unexpected available?/0 return: #{inspect(other)}")
-      end
+      assert QEMU.available?() in [
+               :ok,
+               {:error, :qemu_not_installed},
+               {:error, :firmware_not_built}
+             ]
     end
 
     test "reports :qemu_not_installed when qemu-system-aarch64 missing" do

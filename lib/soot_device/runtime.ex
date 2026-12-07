@@ -1,23 +1,57 @@
 defmodule SootDevice.Runtime do
   @moduledoc """
-  Compile the contents of a `SootDevice`-using module into a list of
-  imperative children for `SootDeviceProtocol.Supervisor`. The runtime
-  is intentionally thin: it inspects the DSL via `SootDevice.Info`,
-  reads files referenced by the identity block, and hands the result
-  off to the imperative layer.
+  Turns a `SootDevice` module into a supervision tree.
 
-  Public entry points:
+  The tree is `:rest_for_one`, in this order:
 
-    * `child_spec/2`  — returns a `%{id, start, type}` spec the host
-      can drop into a supervisor list.
-    * `child_specs/2` — returns the flat list the spec expands to,
-      useful for hosts that want to splice in extra components.
-    * `start_link/2`  — launches the supervisor directly. Mainly used
-      from tests.
+      ├─ Mobius                       (unless `mobius do start? false end`)
+      ├─ SootDeviceProtocol.Enrollment
+      ├─ SootDeviceProtocol.MQTT.Client      (when `:mqtt` options are given)
+      ├─ SootDeviceProtocol.Contract.Refresh
+      ├─ SootDeviceProtocol.Shadow.Sync      (with MQTT and a `shadow` block)
+      ├─ SootDeviceProtocol.Commands.Dispatcher  (with MQTT and `commands`)
+      ├─ SootDeviceProtocol.Telemetry.Pipeline   (with `telemetry` streams)
+      ├─ SootDevice.ShadowReporter    (for shadow `report` declarations)
+      ├─ SootDevice.Sampler           (one per `sample`, one for self-metrics)
+      └─ MobiusSmarts                 (unless `health do enabled? false end`)
+
+  The protocol components come from
+  `SootDeviceProtocol.Supervisor.children/1`, which also wires contract
+  refresh and the telemetry pipeline to each other.
+
+  ## Options
+
+  Options given to `child_spec/2` / `start_link/2` are merged over the
+  `use SootDevice` options. Besides `:contract_url`, `:enroll_url` and
+  `:serial`:
+
+    * `:storage` — a `SootDeviceProtocol.Storage` binding, instead of
+      the one the `identity` block describes.
+    * `:trust_pems`, `:enrollment_token` — instead of reading them from
+      the paths / environment variable in the `identity` block.
+    * `:mqtt` — options for `SootDeviceProtocol.MQTT.Client`. Without
+      them there is no MQTT connection, and shadow and commands are not
+      started.
+    * `:mobius` — keyword merged over the `mobius` block (for example
+      `[persistence_dir: ..., instance: ...]`).
+    * `:health` — `false` to leave MobiusSmarts out.
+    * `:metrics` — extra `Telemetry.Metrics` definitions.
+    * `:http_client`, `:http_opts` — passed to every component that
+      talks HTTP.
+    * `:enrollment`, `:contract_refresh`, `:telemetry` — keywords merged
+      over the generated options of that component.
+    * `:name` — the supervisor's name (default: the device module).
   """
 
-  alias SootDevice.Info
-  alias SootDeviceProtocol.{Commands, Contract, Enrollment, MQTT, Shadow, Storage, Telemetry}
+  require Logger
+
+  alias SootDevice.{Duration, Info, Sampler, SelfMetrics, ShadowReporter}
+  alias SootDeviceProtocol.Storage
+  alias Telemetry.Metrics
+
+  @default_every {5, :minute}
+  @default_resolution {1, :minute}
+  @max_auto_seconds 3_600
 
   @spec child_spec(module(), keyword()) :: Supervisor.child_spec()
   def child_spec(device, extra_opts \\ []) do
@@ -46,167 +80,435 @@ defmodule SootDevice.Runtime do
   end
 
   @doc """
-  Expand the DSL into a flat list of `{module, opts}` tuples that
-  `Supervisor.start_link/2` accepts as children.
+  The children `start_link/2` starts for `device`, in start order.
+  Opens storage and reads the files the `identity` block points at.
   """
-  @spec child_specs(module(), keyword()) :: [{module(), keyword()}]
+  @spec child_specs(module(), keyword()) :: [Supervisor.child_spec()]
   def child_specs(device, extra_opts \\ []) do
-    use_opts = device.__soot_device_opts__()
-    extra_opts = Keyword.merge(use_opts, extra_opts)
-
-    serial = Keyword.fetch!(extra_opts, :serial)
-    contract_url = Keyword.fetch!(extra_opts, :contract_url)
-    enroll_url = Keyword.fetch!(extra_opts, :enroll_url)
-    base_url = derive_base_url(contract_url)
-
+    opts = Keyword.merge(device.__soot_device_opts__(), extra_opts)
+    serial = Keyword.fetch!(opts, :serial)
     identity = Info.identity(device)
-    storage = open_storage(identity, extra_opts)
+    mobius = mobius_options(device, opts)
 
-    trust_pems = read_trust_pems(identity, extra_opts)
-    bootstrap_cert = read_optional_file(identity[:bootstrap_cert_path])
-    bootstrap_key = read_optional_file(identity[:bootstrap_key_path])
-    enrollment_token = lookup_enrollment_token(identity, extra_opts)
-    subject = identity[:subject] || "/CN=#{serial}"
+    ctx = %{
+      device: device,
+      opts: opts,
+      serial: serial,
+      identity: identity,
+      storage: open_storage(identity, opts),
+      trust_pems: read_trust_pems(identity, opts),
+      mqtt?: is_list(Keyword.get(opts, :mqtt)),
+      http: Keyword.take(opts, [:http_client, :http_opts]),
+      mobius: mobius
+    }
 
-    enrollment_opts = [
-      storage: storage,
-      enroll_url: enroll_url,
-      enrollment_token: enrollment_token,
-      bootstrap_cert: bootstrap_cert,
-      bootstrap_key: bootstrap_key,
-      trust_pems: trust_pems,
-      subject: subject,
-      auto_enroll: Keyword.get(extra_opts, :auto_enroll, true),
-      name: name(device, :enrollment)
-    ]
+    Enum.concat([
+      mobius_children(ctx),
+      protocol_children(ctx),
+      shadow_reporter_children(ctx),
+      sampler_children(ctx),
+      health_children(ctx)
+    ])
+  end
 
-    mqtt_opts =
-      case Keyword.get(extra_opts, :mqtt) do
-        nil -> nil
-        :disabled -> nil
-        opts -> Keyword.put_new(opts, :name, name(device, :mqtt))
+  @doc """
+  The `Telemetry.Metrics` definitions the device needs registered with
+  Mobius: one per stream `metric`, the self-metrics, a summary per
+  health `watch`, and those returned by the `mobius` block's `metrics`
+  function. A host that runs its own Mobius instance passes these to it.
+  """
+  @spec metrics(module(), keyword()) :: [Metrics.t()]
+  def metrics(device, extra_opts \\ []) do
+    mobius = mobius_options(device, extra_opts)
+
+    stream_metrics =
+      for stream <- Info.streams(device), metric <- stream.metrics do
+        tags = Keyword.keys(metric.tags)
+        telemetry_metric(metric.type, metric_name(stream, metric), tags: tags)
       end
 
-    contract_opts = [
-      url: contract_url,
-      storage: storage,
-      trust_pems: trust_pems,
-      interval_ms: Keyword.get(extra_opts, :contract_interval_ms, 300_000),
-      auto_refresh: Keyword.get(extra_opts, :auto_refresh, true),
-      name: name(device, :contract)
-    ]
+    watch_metrics =
+      for watch <- Info.health_watches(device) do
+        Metrics.summary(watch.metric, tags: Keyword.keys(watch.tags))
+      end
 
-    shadow_opts = build_shadow_opts(device, serial, name(device, :mqtt), storage, extra_opts)
+    self_metrics = if mobius[:self_metrics?], do: SelfMetrics.metrics(), else: []
+    declared = if fun = mobius[:metrics], do: fun.(), else: []
 
-    commands_opts =
-      build_commands_opts(device, serial, name(device, :mqtt), extra_opts)
+    (stream_metrics ++
+       watch_metrics ++ self_metrics ++ declared ++ Keyword.get(extra_opts, :metrics, []))
+    |> Enum.uniq_by(&{&1.__struct__, &1.name, &1.tags})
+  end
 
-    telemetry_opts = build_telemetry_opts(device, base_url, storage, extra_opts)
+  defp telemetry_metric(:last_value, name, opts), do: Metrics.last_value(name, opts)
+  defp telemetry_metric(:counter, name, opts), do: Metrics.counter(name, opts)
+  defp telemetry_metric(:sum, name, opts), do: Metrics.sum(name, opts)
+  defp telemetry_metric(:summary, name, opts), do: Metrics.summary(name, opts)
 
-    # Order matters: :rest_for_one cascades restarts down the list,
-    # so Enrollment must come first, MQTT before any module that
-    # publishes through it, etc.
+  @doc "The MobiusSmarts configuration for `device`, or `nil` when health detection is off."
+  @spec health_config(SootDevice.Info.device(), keyword()) :: keyword() | nil
+  def health_config(device, extra_opts \\ []) do
+    health = Info.health_options(device)
+    mobius = mobius_options(device, extra_opts)
+
+    self_watches =
+      if health[:watch_self_metrics?] and mobius[:self_metrics?],
+        do: SelfMetrics.watched(),
+        else: []
+
+    declared =
+      for watch <- Info.health_watches(device) do
+        [metric: watch.metric, tags: Map.new(watch.tags), histogram: watch.histogram]
+        |> put_present(:ceiling, watch.ceiling)
+        |> put_present(:floor, watch.floor)
+      end
+
+    cond do
+      not health[:enabled?] or Keyword.get(extra_opts, :health) == false ->
+        nil
+
+      self_watches == [] and declared == [] ->
+        nil
+
+      true ->
+        [
+          watch: self_watches ++ declared,
+          mobius_instance: mobius[:instance],
+          resolution: health[:resolution],
+          false_alarm_every: health[:false_alarm_every],
+          novelty: health[:novelty]
+        ]
+        |> put_present(:trend_resolution, health[:trend_resolution])
+        |> Keyword.merge(health[:options])
+    end
+  end
+
+  @doc "The process name of one of `device`'s components."
+  @spec name(module(), atom()) :: atom()
+  def name(device, component), do: Module.concat([device, "Runtime", pascal(component)])
+
+  @doc "The Mobius metric name bound to a stream's `metric` declaration."
+  @spec metric_name(SootDevice.Dsl.Telemetry.Stream.t(), SootDevice.Dsl.Telemetry.Metric.t()) ::
+          String.t()
+  def metric_name(_stream, %{name: name}) when is_binary(name), do: name
+  def metric_name(stream, metric), do: "soot.#{stream.name}.#{metric.field}"
+
+  @doc "The telemetry event a stream's sampler and `report/2` emit."
+  @spec stream_event(SootDevice.Dsl.Telemetry.Stream.t()) :: [atom()]
+  def stream_event(%{sample: %{event: [_ | _] = event}}), do: event
+  def stream_event(stream), do: [:soot, stream.name]
+
+  # ─── Mobius ─────────────────────────────────────────────────────────
+
+  defp mobius_options(device, opts) do
+    Keyword.merge(Info.mobius_options(device), Keyword.get(opts, :mobius, []))
+  end
+
+  defp mobius_children(%{mobius: mobius} = ctx) do
+    if mobius[:start?] do
+      args =
+        [
+          mobius_instance: mobius[:instance],
+          metrics: metrics(ctx.device, ctx.opts),
+          persistence_dir: mobius[:persistence_dir],
+          database: Mobius.RRD.new(rrd_options(ctx.device, mobius))
+        ]
+        |> put_present(:autosave_interval, mobius[:autosave_interval])
+        |> put_present(:clock, mobius[:clock])
+
+      [Supervisor.child_spec({Mobius, args}, id: Mobius)]
+    else
+      []
+    end
+  end
+
+  # Mobius keeps 120 per-second snapshots by default. A batch stream
+  # with a sub-minute resolution needs the per-second tier to reach back
+  # at least to its previous upload, so widen it to two upload intervals.
+  defp rrd_options(device, mobius) do
+    needed =
+      for %{report: %{mode: :batch} = report} <- Info.streams(device),
+          Duration.to_ms(report.resolution || @default_resolution) < 60_000 do
+        div(Duration.to_ms(report.every || @default_every), 1_000) * 2
+      end
+
+    auto =
+      if needed == [],
+        do: [],
+        else: [seconds: needed |> Enum.max() |> max(120) |> min(@max_auto_seconds)]
+
+    auto
+    |> Keyword.merge(
+      Enum.reject(Keyword.take(mobius, [:seconds, :minutes, :hours, :days]), &is_nil(elem(&1, 1)))
+    )
+  end
+
+  # ─── protocol components ────────────────────────────────────────────
+
+  defp protocol_children(ctx) do
     [
-      {true, Enrollment, enrollment_opts},
-      {mqtt_opts != nil, MQTT.Client, mqtt_opts},
-      {true, Contract.Refresh, contract_opts},
-      {shadow_opts != nil, Shadow.Sync, shadow_opts},
-      {commands_opts != nil, Commands.Dispatcher, commands_opts},
-      {telemetry_opts != nil, Telemetry.Pipeline, telemetry_opts}
+      storage: ctx.storage,
+      enrollment: enrollment_opts(ctx),
+      mqtt: mqtt_opts(ctx),
+      contract_refresh: contract_opts(ctx),
+      shadow: shadow_opts(ctx),
+      commands: commands_opts(ctx),
+      telemetry: telemetry_opts(ctx)
     ]
-    |> Enum.filter(fn {include?, _, _} -> include? end)
-    |> Enum.map(fn {_, mod, opts} -> {mod, opts} end)
+    |> SootDeviceProtocol.Supervisor.children()
+    |> Enum.map(fn {mod, opts} -> Supervisor.child_spec({mod, opts}, id: mod) end)
   end
 
-  # ─── option builders ────────────────────────────────────────────────
+  defp enrollment_opts(ctx) do
+    [
+      enroll_url: Keyword.fetch!(ctx.opts, :enroll_url),
+      enrollment_token: lookup_enrollment_token(ctx.identity, ctx.opts),
+      bootstrap_cert: read_optional_file(ctx.identity[:bootstrap_cert_path]),
+      bootstrap_key: read_optional_file(ctx.identity[:bootstrap_key_path]),
+      trust_pems: ctx.trust_pems,
+      subject: ctx.identity[:subject] || "/CN=#{ctx.serial}",
+      auto_enroll: Keyword.get(ctx.opts, :auto_enroll, true),
+      name: name(ctx.device, :enrollment)
+    ]
+    |> Keyword.merge(ctx.http)
+    |> Keyword.merge(Keyword.get(ctx.opts, :enrollment, []))
+  end
 
-  defp build_shadow_opts(device, serial, mqtt_name, storage, extra_opts) do
-    handlers = Info.shadow_handlers(device)
-    options = Info.shadow_options(device)
+  defp mqtt_opts(%{mqtt?: false}), do: nil
 
-    if handlers == %{} and options[:base_topic] == nil and
-         not Keyword.get(extra_opts, :force_shadow?, false) do
-      nil
-    else
-      base = options[:base_topic] || "tenants/_/devices/#{serial}/shadow"
+  defp mqtt_opts(ctx) do
+    ctx.opts |> Keyword.fetch!(:mqtt) |> Keyword.put_new(:name, name(ctx.device, :mqtt))
+  end
 
-      [
-        base_topic: base,
-        mqtt_client: mqtt_name,
-        storage: storage,
-        handlers: handlers,
-        qos: options[:qos],
-        retain: options[:retain],
-        name: name(device, :shadow)
-      ]
+  defp contract_opts(ctx) do
+    [
+      url: Keyword.fetch!(ctx.opts, :contract_url),
+      trust_pems: ctx.trust_pems,
+      interval_ms: Keyword.get(ctx.opts, :contract_interval_ms, 300_000),
+      auto_refresh: Keyword.get(ctx.opts, :auto_refresh, true),
+      name: name(ctx.device, :contract)
+    ]
+    |> Keyword.merge(ctx.http)
+    |> Keyword.merge(Keyword.get(ctx.opts, :contract_refresh, []))
+  end
+
+  defp shadow_opts(ctx) do
+    handlers = Info.shadow_handlers(ctx.device)
+    reports = Info.shadow_reports(ctx.device)
+    options = Info.shadow_options(ctx.device)
+    declared? = handlers != %{} or reports != [] or options[:base_topic] != nil
+
+    cond do
+      not declared? ->
+        nil
+
+      not ctx.mqtt? ->
+        warn_no_mqtt(ctx.device, "shadow")
+        nil
+
+      true ->
+        [
+          base_topic: options[:base_topic] || "tenants/_/devices/#{ctx.serial}/shadow",
+          mqtt_client: name(ctx.device, :mqtt),
+          handlers: handlers,
+          qos: options[:qos],
+          retain: options[:retain],
+          name: name(ctx.device, :shadow)
+        ]
     end
   end
 
-  defp build_commands_opts(device, serial, mqtt_name, extra_opts) do
-    commands = Info.commands(device)
+  defp commands_opts(ctx) do
+    commands = Info.commands(ctx.device)
 
-    if commands == [] and not Keyword.get(extra_opts, :force_commands?, false) do
-      nil
-    else
-      mapped =
-        Enum.map(commands, fn cmd ->
-          %{
-            name: Atom.to_string(cmd.name),
-            topic: cmd.topic || "tenants/_/devices/#{serial}/cmd/#{cmd.name}",
-            payload_format: cmd.payload_format,
-            qos: cmd.qos,
-            handler: cmd.handler
-          }
-        end)
+    cond do
+      commands == [] ->
+        nil
 
-      [
-        mqtt_client: mqtt_name,
-        commands: mapped,
-        name: name(device, :commands)
-      ]
+      not ctx.mqtt? ->
+        warn_no_mqtt(ctx.device, "commands")
+        nil
+
+      true ->
+        mapped =
+          Enum.map(commands, fn cmd ->
+            %{
+              name: Atom.to_string(cmd.name),
+              topic: cmd.topic || "tenants/_/devices/#{ctx.serial}/cmd/#{cmd.name}",
+              payload_format: cmd.payload_format,
+              qos: cmd.qos,
+              handler: cmd.handler
+            }
+          end)
+
+        [
+          mqtt_client: name(ctx.device, :mqtt),
+          commands: mapped,
+          name: name(ctx.device, :commands)
+        ]
     end
   end
 
-  defp build_telemetry_opts(device, base_url, storage, extra_opts) do
-    streams = Info.streams(device)
+  defp warn_no_mqtt(device, what) do
+    Logger.warning(
+      "#{inspect(device)} declares #{what} but was started without :mqtt options; " <>
+        "#{what} will not run"
+    )
+  end
 
-    if streams == [] and not Keyword.get(extra_opts, :force_telemetry?, false) do
-      nil
-    else
-      options = Info.telemetry_options(device)
+  defp telemetry_opts(ctx) do
+    case Info.streams(ctx.device) do
+      [] ->
+        nil
 
-      stream_configs =
-        Enum.map(streams, fn s ->
-          {Atom.to_string(s.name),
-           %{
-             fingerprint: s.fingerprint || "pending",
-             ingest_endpoint: s.ingest_endpoint || "/ingest/#{s.name}"
-           }}
+      streams ->
+        options = Info.telemetry_options(ctx.device)
+
+        [
+          base_url:
+            options[:base_url] || derive_base_url(Keyword.fetch!(ctx.opts, :contract_url)),
+          mobius: ctx.mobius[:instance],
+          trust_pems: ctx.trust_pems,
+          streams: Enum.map(streams, &stream_config(&1, ctx.serial)),
+          outbox_rows: options[:outbox_rows],
+          outbox_bytes: options[:outbox_bytes],
+          max_batch_rows: options[:max_batch_rows],
+          name: name(ctx.device, :telemetry)
+        ]
+        |> Keyword.merge(ctx.http)
+        |> Keyword.merge(Keyword.get(ctx.opts, :telemetry, []))
+    end
+  end
+
+  @doc false
+  def stream_config(stream, serial) do
+    report = stream.report
+
+    # Every backend stream template has a device-side `device_id`
+    # column; the pipeline drops the value for schemas without one.
+    static =
+      Map.new(stream.constants, &{Atom.to_string(&1.field), &1.value})
+      |> Map.put_new("device_id", serial)
+
+    config =
+      %{mode: report.mode, static: static}
+      |> put_present(:ingest_endpoint, stream.ingest_endpoint)
+      |> put_present(:timestamp_field, stream.timestamp_field)
+
+    config =
+      case report.mode do
+        :immediate ->
+          config
+
+        :batch ->
+          Map.merge(config, %{
+            interval_ms: Duration.to_ms(report.every || @default_every),
+            resolution_s: div(Duration.to_ms(report.resolution || @default_resolution), 1_000),
+            metrics: Enum.map(stream.metrics, &binding(stream, &1))
+          })
+      end
+
+    {Atom.to_string(stream.name), config}
+  end
+
+  defp binding(stream, metric) do
+    type = if metric.type == :summary, do: {:summary, metric.stat}, else: metric.type
+
+    %{
+      field: Atom.to_string(metric.field),
+      metric: metric_name(stream, metric),
+      type: type,
+      tags: Map.new(metric.tags)
+    }
+  end
+
+  # ─── samplers, shadow reports, health ───────────────────────────────
+
+  defp shadow_reporter_children(ctx) do
+    reports = Info.shadow_reports(ctx.device)
+
+    if reports != [] and ctx.mqtt? do
+      reports =
+        Enum.map(reports, fn r ->
+          %{key: r.key, value: r.value, every: r.every && Duration.to_ms(r.every)}
         end)
 
-      [
-        base_url: options[:base_url] || base_url,
-        storage: storage,
-        streams: stream_configs,
-        retention_rows: options[:retention_rows],
-        retention_bytes: options[:retention_bytes],
-        flush_interval_ms: options[:flush_interval_ms],
-        name: name(device, :telemetry)
+      opts = [
+        shadow: name(ctx.device, :shadow),
+        reports: reports,
+        name: name(ctx.device, :shadow_reporter)
       ]
+
+      [Supervisor.child_spec({ShadowReporter, opts}, id: ShadowReporter)]
+    else
+      []
+    end
+  end
+
+  defp sampler_children(ctx) do
+    stream_samplers =
+      for %{sample: %{} = sample} = stream <- Info.streams(ctx.device) do
+        opts =
+          [
+            event: stream_event(stream),
+            source: sample.source,
+            interval: Duration.to_ms(sample.interval),
+            stream: Atom.to_string(stream.name)
+          ]
+          |> put_present(
+            :report_to,
+            stream.report.mode == :immediate && name(ctx.device, :telemetry)
+          )
+
+        Supervisor.child_spec({Sampler, opts}, id: {Sampler, stream.name})
+      end
+
+    self_sampler =
+      if ctx.mobius[:self_metrics?] do
+        opts = [
+          event: SelfMetrics.event(),
+          source: &SelfMetrics.measure/0,
+          interval: Duration.to_ms(ctx.mobius[:self_metrics_interval])
+        ]
+
+        [Supervisor.child_spec({Sampler, opts}, id: {Sampler, SelfMetrics})]
+      else
+        []
+      end
+
+    stream_samplers ++ self_sampler
+  end
+
+  defp health_children(ctx) do
+    case health_config(ctx.device, ctx.opts) do
+      nil ->
+        []
+
+      config ->
+        [
+          Supervisor.child_spec({MobiusSmarts, name: name(ctx.device, :health), config: config},
+            id: MobiusSmarts
+          )
+        ]
     end
   end
 
   # ─── helpers ────────────────────────────────────────────────────────
 
-  defp open_storage(identity, extra_opts) do
-    case Keyword.get(extra_opts, :storage) do
+  defp put_present(collection, _key, value) when value in [nil, false], do: collection
+
+  defp put_present(collection, key, value) when is_list(collection),
+    do: Keyword.put(collection, key, value)
+
+  defp put_present(collection, key, value) when is_map(collection),
+    do: Map.put(collection, key, value)
+
+  defp open_storage(identity, opts) do
+    case Keyword.get(opts, :storage) do
       nil ->
         case identity[:operational_storage] do
-          :memory ->
-            Storage.Memory.open!()
-
-          :file_system ->
-            Storage.Local.open!(identity[:storage_dir])
+          :memory -> Storage.Memory.open!()
+          :file_system -> Storage.Local.open!(identity[:storage_dir])
         end
 
       binding ->
@@ -214,8 +516,8 @@ defmodule SootDevice.Runtime do
     end
   end
 
-  defp read_trust_pems(identity, extra_opts) do
-    case Keyword.get(extra_opts, :trust_pems) do
+  defp read_trust_pems(identity, opts) do
+    case Keyword.get(opts, :trust_pems) do
       nil ->
         case identity[:trust_pem_path] do
           nil -> []
@@ -230,8 +532,8 @@ defmodule SootDevice.Runtime do
   defp read_optional_file(nil), do: nil
   defp read_optional_file(path) when is_binary(path), do: File.read!(path)
 
-  defp lookup_enrollment_token(identity, extra_opts) do
-    case Keyword.get(extra_opts, :enrollment_token) do
+  defp lookup_enrollment_token(identity, opts) do
+    case Keyword.get(opts, :enrollment_token) do
       nil ->
         case identity[:enrollment_token_env] do
           nil -> nil
@@ -253,12 +555,6 @@ defmodule SootDevice.Runtime do
   defp port_segment(443), do: ""
   defp port_segment(p), do: ":#{p}"
 
-  defp name(device, suffix), do: Module.concat([device, "Runtime", to_pascal(suffix)])
-
-  defp to_pascal(:enrollment), do: "Enrollment"
-  defp to_pascal(:mqtt), do: "MQTT"
-  defp to_pascal(:contract), do: "Contract"
-  defp to_pascal(:shadow), do: "Shadow"
-  defp to_pascal(:commands), do: "Commands"
-  defp to_pascal(:telemetry), do: "Telemetry"
+  defp pascal(:mqtt), do: "MQTT"
+  defp pascal(component), do: component |> Atom.to_string() |> Macro.camelize()
 end

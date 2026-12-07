@@ -29,8 +29,15 @@ defmodule SootDevice.Dsl.Shadow do
     args: [:key],
     schema: [
       key: [type: :atom, required: true],
-      value: [type: :any],
-      every: [type: :any]
+      value: [
+        type: :any,
+        required: true,
+        doc: "The reported value, or a zero-arity function returning it."
+      ],
+      every: [
+        type: SootDevice.Duration.type(),
+        doc: "Report again on this interval. Without it the value is reported once at start."
+      ]
     ]
   }
 
