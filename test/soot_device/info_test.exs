@@ -89,7 +89,7 @@ defmodule SootDevice.InfoTest do
     assert options[:instance] == :soot_device_test_device
     assert options[:start?] == true
     assert options[:persistence_dir] == "/data"
-    assert options[:autosave_interval] == 300
+    assert options[:autosave_interval] == 900
     assert options[:self_metrics?] == true
     assert options[:self_metrics_interval] == {10, :second}
     assert options[:seconds] == nil
@@ -127,7 +127,7 @@ defmodule SootDevice.InfoTest do
 
     assert Info.streams(Bare) == []
     assert Info.mobius_options(Bare)[:instance] == :mobius
-    assert Info.mobius_options(Bare)[:autosave_interval] == 300
+    assert Info.mobius_options(Bare)[:autosave_interval] == 900
     assert Info.health_options(Bare)[:enabled?] == true
     assert Info.health_watches(Bare) == []
   end

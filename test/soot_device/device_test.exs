@@ -1,17 +1,20 @@
 defmodule SootDevice.DeviceTest do
   @moduledoc """
   A DSL-declared device run end to end against an in-process backend:
-  the contract bundle configures the streams, sampled values travel
-  through Mobius into Arrow batches, immediate rows are uploaded as
-  reported, shadow reports are pushed and MobiusSmarts answers.
+  it enrolls with its bootstrap certificate, the contract bundle
+  configures the streams, sampled values travel through Mobius into
+  Arrow batches, immediate rows are uploaded as reported, shadow and
+  commands run over MQTT (the in-memory transport here; the real one is
+  covered in soot_device_protocol against a broker) and MobiusSmarts
+  answers.
   """
   use ExUnit.Case, async: false
 
   alias SootDevice.Runtime
-  alias SootDevice.Test.Backend
-  alias SootDeviceProtocol.Shadow
+  alias SootDeviceProtocol.{Enrollment, MQTT, Shadow}
+  alias SootDeviceProtocol.MQTT.Transport.Test, as: TestTransport
   alias SootDeviceProtocol.Telemetry.Pipeline
-  alias SootDeviceProtocol.Test.{Ingest, PKI, PlugHTTP}
+  alias SootDeviceProtocol.Test.{Backend, Ingest, PKI, PlugHTTP}
 
   defmodule Device do
     use SootDevice,
@@ -23,9 +26,18 @@ defmodule SootDevice.DeviceTest do
       operational_storage(:memory)
     end
 
+    mqtt do
+      host("mqtt.backend.test")
+    end
+
     shadow do
+      on_change(:led, &__MODULE__.set_led/2)
       report(:firmware_version, value: "1.2.3")
       report(:uptime, value: &__MODULE__.uptime/0, every: 50)
+    end
+
+    commands do
+      handle(:ping, &__MODULE__.ping/2)
     end
 
     telemetry do
@@ -52,6 +64,9 @@ defmodule SootDevice.DeviceTest do
 
     def read_environment, do: %{temperature_c: 21.5, humidity: 40, readings: 1}
     def uptime, do: System.monotonic_time(:millisecond)
+    def set_led(value, _meta) when value in ["on", "off"], do: :ok
+    def set_led(_value, _meta), do: {:error, :unsupported}
+    def ping(payload, _meta), do: {:reply, "pong:" <> payload}
   end
 
   @environment_schema %{
@@ -59,7 +74,7 @@ defmodule SootDevice.DeviceTest do
     fields: [
       %{name: "ts", type: "timestamp_us", required: true},
       %{name: "ingest_ts", type: "timestamp_us", server_set: true},
-      %{name: "device_id", type: "string", dictionary: true},
+      %{name: "device_id", type: "string", dictionary: true, required: true, server_set: true},
       %{name: "site", type: "string", dictionary: true},
       %{name: "sequence", type: "uint64", monotonic: true},
       %{name: "temperature_c", type: "float32"},
@@ -72,7 +87,7 @@ defmodule SootDevice.DeviceTest do
     name: "door",
     fields: [
       %{name: "ts", type: "timestamp_us", required: true},
-      %{name: "device_id", type: "string", dictionary: true},
+      %{name: "device_id", type: "string", dictionary: true, required: true, server_set: true},
       %{name: "sequence", type: "uint64", monotonic: true},
       %{name: "open", type: "bool", required: true}
     ]
@@ -82,30 +97,91 @@ defmodule SootDevice.DeviceTest do
 
   setup %{tmp_dir: tmp_dir} do
     ca = PKI.build_ca()
+    bootstrap = PKI.issue(ca, "/CN=bootstrap")
 
-    bundle =
-      PKI.build_bundle(ca,
+    {:ok, backend} =
+      Backend.start(
+        ca: ca,
+        token: "TOKEN",
         streams: [
-          %{name: "environment", fingerprint: "fp-environment", schema: @environment_schema},
-          %{name: "door", fingerprint: "fp-door", schema: @door_schema}
+          %{name: "environment", schema: @environment_schema},
+          %{name: "door", schema: @door_schema}
         ]
       )
 
-    {:ok, ingest} = Ingest.start()
-    {:ok, bundle_agent} = Agent.start_link(fn -> bundle end)
+    start_supervised!({
+      Device,
+      # the block's host and trust stay; only the transport is swapped
+      enrollment_token: "TOKEN",
+      enrollment: [bootstrap_cert: bootstrap.cert_pem, bootstrap_key: bootstrap.key_pem],
+      trust_pems: [ca.cert_pem],
+      http_client: PlugHTTP,
+      http_opts: [plug: {Backend, backend: backend}],
+      mqtt: [transport: TestTransport, transport_opts: [notify: self()]],
+      mobius: [persistence_dir: tmp_dir],
+      telemetry: [tick_interval_ms: 100, settle_s: 1]
+    })
 
-    start_supervised!(
-      {Device,
-       auto_enroll: false,
-       trust_pems: [ca.cert_pem],
-       http_client: PlugHTTP,
-       http_opts: [plug: {Backend, ingest: ingest, bundle: bundle_agent}],
-       mqtt: [transport: SootDeviceProtocol.MQTT.Transport.Test, transport_opts: []],
-       mobius: [persistence_dir: tmp_dir],
-       telemetry: [tick_interval_ms: 100, settle_s: 1]}
+    assert_receive {:test_transport_connected, transport}, 5_000
+    %{ingest: Backend.ingest(backend), backend: backend, ca: ca, mqtt: transport}
+  end
+
+  test "the device enrolls and MQTT is configured from the mqtt block", ctx do
+    wait_until(fn -> Enrollment.enrolled?(Runtime.name(Device, :enrollment)) end)
+    assert Backend.enrolled(ctx.backend) == ["E2E-0001"]
+
+    %{transport_opts: opts} = :sys.get_state(Runtime.name(Device, :mqtt))
+    assert opts[:host] == "mqtt.backend.test"
+    assert opts[:port] == 8883
+    assert opts[:trust_pems] == [ctx.ca.cert_pem]
+    # where the emqtt transport reads the enrolled certificate from
+    assert {:ok, %{device_id: "E2E-0001"}} = Enrollment.read_identity(opts[:storage])
+  end
+
+  test "shadow changes and commands arrive over MQTT", ctx do
+    base = "tenants/_/devices/E2E-0001"
+
+    assert MapSet.subset?(
+             MapSet.new([
+               base <> "/shadow/desired",
+               base <> "/shadow/delta",
+               base <> "/cmd/ping"
+             ]),
+             TestTransport.subscriptions(ctx.mqtt)
+           )
+
+    TestTransport.deliver(
+      ctx.mqtt,
+      MQTT.Message.new(base <> "/shadow/desired", ~s({"led":"on","mode":"purple"}))
     )
 
-    %{ingest: ingest}
+    shadow = Runtime.name(Device, :shadow)
+    wait_until(fn -> Shadow.Sync.current(shadow)["led"] == "on" end)
+
+    TestTransport.deliver(ctx.mqtt, MQTT.Message.new(base <> "/shadow/delta", ~s({"led":"dim"})))
+
+    TestTransport.deliver(
+      ctx.mqtt,
+      MQTT.Message.new(base <> "/cmd/ping", "1",
+        response_topic: "replies/1",
+        correlation_data: "c"
+      )
+    )
+
+    wait_until(fn ->
+      Enum.any?(TestTransport.published(ctx.mqtt), &(&1.topic == "replies/1"))
+    end)
+
+    assert %MQTT.Message{payload: "pong:1", correlation_data: "c"} =
+             Enum.find(TestTransport.published(ctx.mqtt), &(&1.topic == "replies/1"))
+
+    # the handler refused "dim"
+    assert Shadow.Sync.current(shadow)["led"] == "on"
+
+    assert Enum.any?(TestTransport.published(ctx.mqtt), fn message ->
+             message.topic == base <> "/shadow/reported" and
+               match?(%{"led" => "on"}, Jason.decode!(message.payload))
+           end)
   end
 
   defp rows(ingest, stream) do
@@ -136,8 +212,9 @@ defmodule SootDevice.DeviceTest do
 
     rows = rows(ingest, "environment")
 
+    # device_id is server_set in the schema: the device does not send it
     assert Enum.all?(rows, fn row ->
-             row["device_id"] == "E2E-0001" and row["site"] == "lab" and
+             not is_map_key(row, "device_id") and row["site"] == "lab" and
                row["temperature_c"] == 21.5 and rem(row["ts"], 1_000_000) == 0
            end)
 
@@ -165,7 +242,7 @@ defmodule SootDevice.DeviceTest do
     wait_until(fn -> length(rows(ingest, "door")) == 2 end)
 
     assert [
-             %{"open" => true, "device_id" => "E2E-0001", "sequence" => 1, "ts" => ts},
+             %{"open" => true, "sequence" => 1, "ts" => ts},
              %{"open" => false, "sequence" => 2}
            ] = rows(ingest, "door")
 

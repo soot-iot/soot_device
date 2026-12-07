@@ -3,6 +3,7 @@ defmodule SootDevice.Info do
   Introspection helpers for modules that `use SootDevice`.
 
       SootDevice.Info.identity(MyDevice)
+      SootDevice.Info.mqtt_options(MyDevice)
       SootDevice.Info.shadow_handlers(MyDevice)
       SootDevice.Info.commands(MyDevice)
       SootDevice.Info.streams(MyDevice)
@@ -12,7 +13,7 @@ defmodule SootDevice.Info do
 
   use Spark.InfoGenerator,
     extension: SootDevice.Extension,
-    sections: [:identity, :shadow, :commands, :telemetry, :mobius, :health]
+    sections: [:identity, :mqtt, :shadow, :commands, :telemetry, :mobius, :health]
 
   alias SootDevice.Dsl
 
@@ -63,6 +64,19 @@ defmodule SootDevice.Info do
     ]
   end
 
+  @doc "MQTT section options. `:host` is `nil` when the block does not name a broker."
+  @spec mqtt_options(device()) :: keyword()
+  def mqtt_options(device) do
+    [
+      host: get(device, :mqtt, :host),
+      port: get(device, :mqtt, :port, 8883),
+      trust_pem_path: get(device, :mqtt, :trust_pem_path),
+      client_id: get(device, :mqtt, :client_id),
+      keepalive: get(device, :mqtt, :keepalive, 60),
+      tls?: get_nilable(device, :mqtt, :tls?, true)
+    ]
+  end
+
   @doc "Shadow section options (qos / retain / base_topic override)."
   @spec shadow_options(device()) :: keyword()
   def shadow_options(device) do
@@ -91,8 +105,8 @@ defmodule SootDevice.Info do
       start?: get(device, :mobius, :start?, true),
       instance: get(device, :mobius, :instance, :mobius),
       persistence_dir: get(device, :mobius, :persistence_dir, "/data"),
-      autosave_interval: get_nilable(device, :mobius, :autosave_interval, 300),
-      clock: get(device, :mobius, :clock),
+      autosave_interval: get_nilable(device, :mobius, :autosave_interval, 900),
+      clock: get_nilable(device, :mobius, :clock, SootDeviceProtocol.Telemetry.Clock),
       self_metrics?: get(device, :mobius, :self_metrics?, true),
       self_metrics_interval: get(device, :mobius, :self_metrics_interval, {10, :second}),
       metrics: get(device, :mobius, :metrics),

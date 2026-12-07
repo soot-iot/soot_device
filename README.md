@@ -25,6 +25,10 @@ defmodule MyDevice do
     storage_dir "/data/soot"
   end
 
+  mqtt do
+    host "mqtt.soot.example.com"
+  end
+
   shadow do
     on_change :led, &MyDevice.handle_led/2
     report :firmware_version, value: "1.4.0"
@@ -61,7 +65,7 @@ end
 In the host application:
 
 ```elixir
-Supervisor.start_link([{MyDevice, mqtt: mqtt_opts}], strategy: :one_for_one)
+Supervisor.start_link([MyDevice], strategy: :one_for_one)
 ```
 
 and where the door switch is handled:
@@ -96,14 +100,16 @@ to bind a field to an event the application emits itself.
 
 | metric type | value of the field in each row |
 | --- | --- |
-| `:last_value` | the value at the end of the window |
+| `:last_value` | the latest value, while it is fresh (see "Stale values") |
 | `:counter`, `:sum` | the increase over the window (`:sum` takes integers) |
 | `:summary` | average of the observations in the window; `stat: :std_dev` or `:reports` for the others |
 
 * `report :batch, every:, resolution:` uploads one row per `resolution`
   window of Mobius history every `every` (defaults: 5 minutes, 1 minute).
   Nothing is buffered outside Mobius, and the upload position only advances
-  when the backend accepts a batch.
+  when the backend accepts a batch. A batch that could not be delivered is
+  retried unchanged (same rows, same sequence numbers) before anything newer
+  is sent, so the backend can tell a retry from new data.
 * `report :immediate` uploads each row given to `MyDevice.report(stream, row)`
   (or returned by the stream's `sample`) at once. A failed upload waits in a
   bounded in-memory outbox and is retried; that outbox does not survive a
@@ -111,9 +117,50 @@ to bind a field to an event the application emits itself.
 
 The stream's schema and fingerprint come from the backend's contract bundle;
 a stream uploads nothing until the bundle has arrived, and asks for a fresh
-one when the backend reports a fingerprint mismatch. The schema's `device_id`
-field, if it has one, is filled with the serial; `constant field, value` sets
-any other fixed column; the `monotonic` field gets the row's sequence number.
+one when the backend reports a fingerprint mismatch. `constant field, value`
+sets a fixed column; the `monotonic` field gets the row's sequence number.
+Fields the schema marks `server_set` (the backend's default streams do that
+for `device_id` and `tenant_id`, which it takes from the client certificate)
+are never sent; a `device_id` field that is not server-set gets the serial.
+
+### Stale values
+
+Mobius keeps a last value until it is replaced. So that a sensor which has
+stopped reporting does not go on producing rows with its final reading, a
+`:last_value` field only gets a value while the metric is being reported:
+
+```elixir
+metric :temperature_c, :last_value                        # reported in this window, or null
+metric :battery_v, :last_value, max_age: {10, :minute}    # a slow sensor: valid for 10 minutes
+metric :setpoint_c, :last_value, max_age: :infinity       # state that holds until changed
+```
+
+`max_age` is how long a reported value stays valid, counted back from the end
+of each window; the default is the stream's `resolution`. When no report is
+that recent, the field is null in that row. If the schema says the field is
+`required`, the row is not sent at all, and if nothing in a window has a
+value there is no row. Counters, sums and summaries need no such rule: with no
+events they are 0 or absent by themselves.
+
+### Before the clock is set
+
+A Nerves device usually boots without the right time. Until the clock is
+synchronised (NervesTime is asked when it is running; it is not a dependency)
+nothing is uploaded. What was recorded in the meantime is not lost and not
+misdated:
+
+* Mobius holds back the snapshots it takes before the clock is set (its last
+  100, so about the last 100 seconds before sync) and re-stamps them with the
+  real time afterwards. They are then uploaded like any other window.
+  Anything recorded earlier than that before the sync is not kept.
+* An immediate row reported before the sync is kept in the outbox and
+  uploaded with the time it was really reported at.
+
+`mobius do clock ... end` names the module that answers "is the clock set?";
+the default, `SootDeviceProtocol.Telemetry.Clock`, uses NervesTime when
+present and otherwise accepts any time later than the firmware build. With
+`clock nil` Mobius cannot re-stamp, and windows recorded before the sync are
+dropped rather than uploaded with a wrong time.
 
 ### What survives an outage
 
@@ -127,26 +174,31 @@ retained snapshot. A sub-minute resolution relies on Mobius's per-second
 tier, which the device sizes to two upload intervals (at most an hour), so
 such a stream only catches up at full resolution over that span.
 
-Mobius saves its history to `persistence_dir` (default `/data`) every
-`autosave_interval` seconds (default 300) and on clean shutdown; a power cut
-loses what was recorded since the last save.
+### Flash wear
+
+* Mobius rewrites its history file in `persistence_dir` (default `/data`) on
+  clean shutdown and every `autosave_interval` seconds. The default is 900
+  (96 writes a day). A power cut loses what was recorded since the last save;
+  what matters of that is the part not yet uploaded, normally one upload
+  interval per batch stream and more only during an outage. Shorten the
+  interval if an outage backlog must survive power loss, lengthen it or set
+  `nil` (save on shutdown only) to write less.
+* A batch stream writes its position twice per uploaded batch.
+* An immediate stream does not write per row; sequence numbers are reserved
+  100 at a time, so a crash leaves a gap in the numbering, never a repeat.
 
 ## Mobius and self-metrics
 
 ```elixir
 mobius do
   persistence_dir "/data"       # default
-  autosave_interval 300         # seconds; nil to save on shutdown only
-  clock NervesTime              # hold snapshots until the clock is set
+  autosave_interval 900         # default, seconds; nil to save on shutdown only
+  # clock MyApp.GnssClock       # default: NervesTime if present
   self_metrics? true            # default
   metrics &MyDevice.extra_metrics/0
   # start? false                # the host runs its own instance
 end
 ```
-
-Set `clock` on devices that boot without the correct time: otherwise
-whatever is recorded before the clock is set is stored, and uploaded, with
-the boot-time timestamps.
 
 The device records a small set of BEAM measurements about itself every 10
 seconds, in the same Mobius instance, as summary metrics
@@ -178,9 +230,37 @@ to the application.
 
 ## MQTT, shadow and commands
 
-There is no `mqtt` block: pass `mqtt: [transport: ..., transport_opts: ...]`
-when starting the device (see `SootDeviceProtocol.MQTT.Client`). Without it,
-the `shadow` and `commands` blocks are not started and a warning is logged.
+```elixir
+mqtt do
+  host "mqtt.soot.example.com"
+  port 8883                         # default
+  # trust_pem_path "/etc/soot/mqtt_ca.pem"   # default: the identity block's
+end
+```
+
+The device connects with the operational certificate it received at
+enrollment (the key is handed to `:ssl` in memory, never written out),
+verifies the broker's chain and host name, and keeps the connection up: it
+reconnects with backoff, subscribes again, publishes the shadow's reported
+state again, and reconnects with the new certificate when the enrolled one is
+replaced. It starts even if the broker is unreachable or the device is not
+enrolled yet.
+
+The MQTT client is `emqtt`, an optional dependency of `soot_device_protocol`
+that this library does not pull in, because it brings a NIF (`quicer`, built
+from source with cmake) that a device without MQTT should not have to carry.
+A device that uses the `mqtt` block adds `{:emqtt, "~> 1.16"}` to its own
+deps; without it an error is logged at start and nothing connects.
+
+The broker's address is not part of the contract bundle, so it is
+configuration. For a value only known at runtime, pass
+`mqtt: [transport_opts: [host: ...]]` when starting the device; it is merged
+over the block. Without a host from either place, `shadow` and `commands` are
+not started and a warning says so.
+
+Every TLS connection the device makes (enrollment, contract, ingest, MQTT)
+verifies the server's certificate chain against the trust PEM and its host
+name; there is no option to relax that.
 
 ## Installer
 

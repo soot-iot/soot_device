@@ -11,6 +11,11 @@ Initial public release. Declarative DSL on top of `soot_device_protocol`.
 * `identity do … end` — bootstrap cert/key paths, persistent storage
   backend, enrollment-token environment variable, optional CSR
   subject.
+* `mqtt do … end` — the broker (`host`, `port`, optional trust PEM).
+  The device connects with its enrolled certificate, verifies the
+  broker's chain and host name, reconnects and re-subscribes, so a
+  device with `shadow` / `commands` blocks runs without hand wiring.
+  The `:mqtt` start option is merged over the block.
 * `shadow do … end` — `on_change` handlers and `report` declarations
   (run by `SootDevice.ShadowReporter`), with optional `base_topic` /
   `qos` / `retain` overrides.
@@ -21,10 +26,15 @@ Initial public release. Declarative DSL on top of `soot_device_protocol`.
   columns, and a `sample` that `SootDevice.Sampler` runs. Nonsense
   (a batch stream without metrics, `every:` on an immediate stream,
   an upload interval shorter than the resolution, duplicate fields) is
-  a compile error.
+  a compile error. A `:last_value` metric yields a value only while it
+  is reported (`max_age:`, default the stream's resolution); a stale
+  one becomes null or the row is skipped.
 * `mobius do … end` — the Mobius instance that stores the device's
   numeric data, started in the device's supervision tree with
-  persistence under `/data` and a 5-minute autosave by default.
+  persistence under `/data` and a 15-minute autosave by default, and
+  with a clock (NervesTime when present) so that data recorded before
+  time sync is re-stamped instead of uploaded with boot-time
+  timestamps; nothing is uploaded until the clock is set.
   `SootDevice.SelfMetrics` records a small set of BEAM measurements in
   it.
 * `health do … end` — MobiusSmarts, started by default with a tame

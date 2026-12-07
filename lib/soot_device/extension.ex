@@ -1,7 +1,8 @@
 defmodule SootDevice.Extension do
   @moduledoc """
   Spark extension that contributes the `SootDevice` sections —
-  `identity`, `shadow`, `commands`, `telemetry`, `mobius`, `health` —
+  `identity`, `mqtt`, `shadow`, `commands`, `telemetry`, `mobius`,
+  `health` —
   to a using module.
 
   This is wired up automatically via `use SootDevice, ...`; users do
@@ -19,6 +20,7 @@ defmodule SootDevice.Extension do
   use Spark.Dsl.Extension,
     sections: [
       @identity_section,
+      Dsl.MQTT.section(),
       Dsl.Shadow.section(),
       Dsl.Commands.section(),
       Dsl.Telemetry.section(),

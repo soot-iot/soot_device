@@ -117,4 +117,28 @@ defmodule SootDevice.Transformers.VerifyTest do
            end
            """) == ""
   end
+
+  describe "max_age" do
+    test "is accepted on a :last_value metric, as a duration or :infinity" do
+      assert telemetry("""
+             report :batch, every: {5, :minute}, resolution: {1, :minute}
+             metric :x, :last_value, max_age: {10, :minute}
+             metric :y, :last_value, max_age: :infinity
+             """) == ""
+    end
+
+    test "only applies to :last_value metrics" do
+      assert telemetry("""
+             report :batch
+             metric :x, :counter, max_age: {10, :minute}
+             """) =~ "sets `max_age:` on :x, which is not a :last_value metric"
+    end
+
+    test "cannot be shorter than the resolution" do
+      assert telemetry("""
+             report :batch, every: {5, :minute}, resolution: {1, :minute}
+             metric :x, :last_value, max_age: {10, :second}
+             """) =~ "`max_age:` on :x shorter than its resolution"
+    end
+  end
 end

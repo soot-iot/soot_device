@@ -43,7 +43,7 @@ defmodule SootDevice.RuntimeTest do
            ]
   end
 
-  test "without :mqtt options, shadow and commands are left out with a warning" do
+  test "without an MQTT broker, shadow and commands are left out with a warning" do
     log =
       capture_log(fn ->
         assert ids(specs()) == [
@@ -57,8 +57,8 @@ defmodule SootDevice.RuntimeTest do
                ]
       end)
 
-    assert log =~ "declares shadow but was started without :mqtt"
-    assert log =~ "declares commands but was started without :mqtt"
+    assert log =~ "declares shadow but has no MQTT broker"
+    assert log =~ "declares commands but has no MQTT broker"
   end
 
   test "shadow and commands options come from the DSL" do
@@ -84,15 +84,24 @@ defmodule SootDevice.RuntimeTest do
 
     assert mobius[:mobius_instance] == :soot_device_test_device
     assert mobius[:persistence_dir] == "/tmp/x"
-    assert mobius[:autosave_interval] == 300
-    refute Keyword.has_key?(mobius, :clock)
+    assert mobius[:autosave_interval] == 900
+    # Mobius holds back and re-stamps what it records before time sync
+    assert mobius[:clock] == SootDeviceProtocol.Telemetry.Clock
+    assert opts_of(specs(), Pipeline)[:pre_sync] == :keep
 
     assert opts_of(specs(mobius: [clock: SomeClock, autosave_interval: nil]), Mobius)
            |> Keyword.take([:clock, :autosave_interval]) == [clock: SomeClock]
 
+    # without a clock, pre-sync windows cannot be re-dated and are dropped
+    no_clock = specs(mobius: [clock: nil])
+    refute Keyword.has_key?(opts_of(no_clock, Mobius), :clock)
+    assert opts_of(no_clock, Pipeline)[:pre_sync] == :drop
+
     described = Enum.map(mobius[:metrics], &{&1.__struct__, Enum.join(&1.name, "."), &1.tags})
 
     assert {Telemetry.Metrics.LastValue, "soot.environment.temperature_c", []} in described
+    # the report counter that tells a fresh last value from a stale one
+    assert {Telemetry.Metrics.Counter, "soot.environment.temperature_c", []} in described
     assert {Telemetry.Metrics.Summary, "sensor.environment.humidity", []} in described
     assert {Telemetry.Metrics.Counter, "door.opened.count", [:door]} in described
     assert {Telemetry.Metrics.Counter, "soot.door.opened", []} in described
@@ -159,25 +168,29 @@ defmodule SootDevice.RuntimeTest do
                  field: "temperature_c",
                  metric: "soot.environment.temperature_c",
                  type: :last_value,
-                 tags: %{}
+                 tags: %{},
+                 max_age_s: nil
                },
                %{
                  field: "humidity",
                  metric: "sensor.environment.humidity",
                  type: {:summary, :average},
-                 tags: %{}
+                 tags: %{},
+                 max_age_s: nil
                },
                %{
                  field: "humidity_sd",
                  metric: "sensor.environment.humidity",
                  type: {:summary, :std_dev},
-                 tags: %{}
+                 tags: %{},
+                 max_age_s: nil
                },
                %{
                  field: "door_opens",
                  metric: "door.opened.count",
                  type: :counter,
-                 tags: %{door: "front"}
+                 tags: %{door: "front"},
+                 max_age_s: nil
                }
              ]
            }
@@ -187,6 +200,72 @@ defmodule SootDevice.RuntimeTest do
              static: %{"device_id" => "ACME-WIDGET-0001-000001"},
              timestamp_field: :at
            }
+  end
+
+  describe "mqtt" do
+    defmodule Broker do
+      use SootDevice,
+        contract_url: "https://soot.example.com/.well-known/soot/contract",
+        enroll_url: "https://soot.example.com/enroll",
+        serial: "BROKER-1"
+
+      identity do
+        operational_storage(:memory)
+      end
+
+      mqtt do
+        host("mqtt.example.com")
+        port(8884)
+        client_id("fixed-id")
+        keepalive(30)
+      end
+
+      shadow do
+        report(:firmware_version, value: "1")
+      end
+    end
+
+    defp broker_specs(extra \\ []),
+      do: Runtime.child_specs(Broker, [enrollment_token: "T", trust_pems: ["CA"]] ++ extra)
+
+    test "the mqtt block starts the client, with the identity block's trust chain" do
+      specs = broker_specs()
+      assert MQTT.Client in ids(specs) and Shadow.Sync in ids(specs)
+
+      mqtt = opts_of(specs, MQTT.Client)
+      assert mqtt[:name] == Runtime.name(Broker, :mqtt)
+      refute Keyword.has_key?(mqtt, :transport)
+
+      assert mqtt[:transport_opts]
+             |> Keyword.take([:host, :port, :keepalive, :client_id])
+             |> Enum.sort() ==
+               [client_id: "fixed-id", host: "mqtt.example.com", keepalive: 30, port: 8884]
+
+      assert mqtt[:transport_opts][:trust_pems] == ["CA"]
+      # the protocol supervisor adds the storage the certificate is read from
+      assert {_module, _handle} = mqtt[:transport_opts][:storage]
+    end
+
+    test "the :mqtt start option is merged over the block; false turns MQTT off" do
+      mqtt =
+        [mqtt: [stale_check_ms: 5, transport_opts: [host: "other.example.com"]]]
+        |> broker_specs()
+        |> opts_of(MQTT.Client)
+
+      assert mqtt[:stale_check_ms] == 5
+      assert mqtt[:transport_opts][:host] == "other.example.com"
+      assert mqtt[:transport_opts][:port] == 8884
+
+      capture_log(fn ->
+        refute MQTT.Client in ids(broker_specs(mqtt: false))
+      end)
+    end
+
+    test "a host given only at start is enough" do
+      specs = specs(mqtt: [transport_opts: [host: "late.example.com"]])
+      assert opts_of(specs, MQTT.Client)[:transport_opts][:host] == "late.example.com"
+      assert Shadow.Sync in ids(specs)
+    end
   end
 
   test "contract refresh is wired to hand bundles to the pipeline" do

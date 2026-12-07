@@ -11,7 +11,9 @@ defmodule SootDevice.Transformers.VerifyTelemetry do
       its resolution;
     * `every:` / `resolution:` are not set on an immediate stream;
     * a field is bound or set at most once per stream;
-    * `stat:` is only set on `:summary` metrics.
+    * `stat:` is only set on `:summary` metrics, `max_age:` only on
+      `:last_value` metrics, and `max_age:` is a whole number of seconds
+      not shorter than the stream's resolution.
   """
 
   use Spark.Dsl.Transformer
@@ -61,8 +63,9 @@ defmodule SootDevice.Transformers.VerifyTelemetry do
 
   defp verify_stream(stream) do
     with :ok <- verify_report(stream.report, stream),
-         :ok <- verify_fields(stream) do
-      verify_stats(stream)
+         :ok <- verify_fields(stream),
+         :ok <- verify_stats(stream) do
+      verify_max_age(stream)
     end
   end
 
@@ -108,6 +111,32 @@ defmodule SootDevice.Transformers.VerifyTelemetry do
       metric ->
         {:error, "sets `stat:` on #{inspect(metric.field)}, which is not a :summary metric"}
     end
+  end
+
+  defp verify_max_age(stream) do
+    resolution = Duration.to_ms((stream.report && stream.report.resolution) || {1, :minute})
+
+    Enum.find_value(stream.metrics, :ok, fn
+      %{max_age: max_age} when max_age in [nil, :infinity] ->
+        nil
+
+      %{type: type, field: field} when type != :last_value ->
+        {:error, "sets `max_age:` on #{inspect(field)}, which is not a :last_value metric"}
+
+      %{max_age: max_age, field: field} ->
+        ms = Duration.to_ms(max_age)
+
+        cond do
+          rem(ms, 1_000) != 0 ->
+            {:error, "has a `max_age:` on #{inspect(field)} that is not whole seconds"}
+
+          stream.report.mode == :batch and ms < resolution ->
+            {:error, "has a `max_age:` on #{inspect(field)} shorter than its resolution"}
+
+          true ->
+            nil
+        end
+    end)
   end
 
   defp error(module, stream, message) do

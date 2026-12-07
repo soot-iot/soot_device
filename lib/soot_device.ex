@@ -3,9 +3,10 @@ defmodule SootDevice do
   Declarative device definition on top of `soot_device_protocol`.
 
   A module that does `use SootDevice, contract_url: ..., enroll_url:
-  ..., serial: ...` describes a device in six sections:
+  ..., serial: ...` describes a device in seven sections:
 
     * `identity`  — bootstrap credentials and where state is persisted.
+    * `mqtt`      — the broker shadow and commands run over.
     * `shadow`    — handlers for desired state, and reported values.
     * `commands`  — command handlers.
     * `telemetry` — the streams the device feeds, and for each whether
@@ -70,8 +71,17 @@ defmodule SootDevice do
   returned by its `sample`) at once, retrying from a small in-memory
   outbox. Its metrics still land in Mobius.
 
-  A row's `device_id` field, where the stream's schema has one, is the
-  device serial. Other fixed columns are set with `constant`.
+  A `:last_value` metric only yields a value while it is being
+  reported: `max_age:` (default: the stream's resolution) is how long a
+  report stays valid. After that the field is null, or the row is not
+  sent if the schema requires the field.
+
+  Fields the schema marks `server_set` are never sent. A `device_id`
+  field that is not server-set gets the device serial. Other fixed
+  columns are set with `constant`.
+
+  Nothing is uploaded until the clock is synchronised; see the `mobius`
+  block's `clock` option for what happens to data recorded before.
 
   ## Generated functions
 

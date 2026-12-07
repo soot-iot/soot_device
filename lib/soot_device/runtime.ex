@@ -6,7 +6,7 @@ defmodule SootDevice.Runtime do
 
       ├─ Mobius                       (unless `mobius do start? false end`)
       ├─ SootDeviceProtocol.Enrollment
-      ├─ SootDeviceProtocol.MQTT.Client      (when `:mqtt` options are given)
+      ├─ SootDeviceProtocol.MQTT.Client      (with an `mqtt` host)
       ├─ SootDeviceProtocol.Contract.Refresh
       ├─ SootDeviceProtocol.Shadow.Sync      (with MQTT and a `shadow` block)
       ├─ SootDeviceProtocol.Commands.Dispatcher  (with MQTT and `commands`)
@@ -29,9 +29,13 @@ defmodule SootDevice.Runtime do
       the one the `identity` block describes.
     * `:trust_pems`, `:enrollment_token` — instead of reading them from
       the paths / environment variable in the `identity` block.
-    * `:mqtt` — options for `SootDeviceProtocol.MQTT.Client`. Without
-      them there is no MQTT connection, and shadow and commands are not
-      started.
+    * `:mqtt` — a keyword merged over the client options built from
+      the `mqtt` block (its `:transport_opts` are merged too), for
+      values only known at runtime:
+      `mqtt: [transport_opts: [host: System.fetch_env!("MQTT_HOST")]]`.
+      `false` leaves MQTT out. With no broker host from either place
+      there is no MQTT connection, and shadow and commands are not
+      started (a warning says so).
     * `:mobius` — keyword merged over the `mobius` block (for example
       `[persistence_dir: ..., instance: ...]`).
     * `:health` — `false` to leave MobiusSmarts out.
@@ -90,14 +94,18 @@ defmodule SootDevice.Runtime do
     identity = Info.identity(device)
     mobius = mobius_options(device, opts)
 
+    trust_pems = read_trust_pems(identity, opts)
+    mqtt = mqtt_client_opts(device, opts, trust_pems)
+
     ctx = %{
       device: device,
       opts: opts,
       serial: serial,
       identity: identity,
       storage: open_storage(identity, opts),
-      trust_pems: read_trust_pems(identity, opts),
-      mqtt?: is_list(Keyword.get(opts, :mqtt)),
+      trust_pems: trust_pems,
+      mqtt: mqtt,
+      mqtt?: is_list(mqtt),
       http: Keyword.take(opts, [:http_client, :http_opts]),
       mobius: mobius
     }
@@ -113,7 +121,9 @@ defmodule SootDevice.Runtime do
 
   @doc """
   The `Telemetry.Metrics` definitions the device needs registered with
-  Mobius: one per stream `metric`, the self-metrics, a summary per
+  Mobius: one per stream `metric` (and, for a `:last_value` metric with
+  a finite `max_age`, a counter of its reports, which is how a stale
+  value is told from a fresh one), the self-metrics, a summary per
   health `watch`, and those returned by the `mobius` block's `metrics`
   function. A host that runs its own Mobius instance passes these to it.
   """
@@ -122,9 +132,11 @@ defmodule SootDevice.Runtime do
     mobius = mobius_options(device, extra_opts)
 
     stream_metrics =
-      for stream <- Info.streams(device), metric <- stream.metrics do
+      for stream <- Info.streams(device),
+          metric <- stream.metrics,
+          type <- metric_types(stream, metric) do
         tags = Keyword.keys(metric.tags)
-        telemetry_metric(metric.type, metric_name(stream, metric), tags: tags)
+        telemetry_metric(type, metric_name(stream, metric), tags: tags)
       end
 
     watch_metrics =
@@ -139,6 +151,13 @@ defmodule SootDevice.Runtime do
        watch_metrics ++ self_metrics ++ declared ++ Keyword.get(extra_opts, :metrics, []))
     |> Enum.uniq_by(&{&1.__struct__, &1.name, &1.tags})
   end
+
+  # The report counter is only read by batch streams.
+  defp metric_types(%{report: %{mode: :batch}}, %{type: :last_value, max_age: max_age})
+       when max_age != :infinity,
+       do: [:last_value, :counter]
+
+  defp metric_types(_stream, metric), do: [metric.type]
 
   defp telemetry_metric(:last_value, name, opts), do: Metrics.last_value(name, opts)
   defp telemetry_metric(:counter, name, opts), do: Metrics.counter(name, opts)
@@ -277,7 +296,63 @@ defmodule SootDevice.Runtime do
   defp mqtt_opts(%{mqtt?: false}), do: nil
 
   defp mqtt_opts(ctx) do
-    ctx.opts |> Keyword.fetch!(:mqtt) |> Keyword.put_new(:name, name(ctx.device, :mqtt))
+    if not Keyword.has_key?(ctx.mqtt, :transport) and not Code.ensure_loaded?(:emqtt) do
+      Logger.error(
+        "#{inspect(ctx.device)} is configured for MQTT but the :emqtt client is not " <>
+          "available; add {:emqtt, \"~> 1.16\"} to the application's deps. " <>
+          "Shadow and commands will not connect until then."
+      )
+    end
+
+    Keyword.put_new(ctx.mqtt, :name, name(ctx.device, :mqtt))
+  end
+
+  # Client options from the `mqtt` block, with the `:mqtt` start option
+  # merged over them. `nil` when there is no broker to connect to.
+  defp mqtt_client_opts(device, opts, trust_pems) do
+    declared = Info.mqtt_options(device)
+    given = Keyword.get(opts, :mqtt)
+
+    transport_opts =
+      [
+        host: declared[:host],
+        port: declared[:port],
+        keepalive: declared[:keepalive],
+        trust_pems: mqtt_trust_pems(declared, trust_pems)
+      ]
+      |> put_present(:client_id, declared[:client_id])
+      |> Keyword.merge(if declared[:tls?], do: [], else: [tls: false])
+
+    cond do
+      given == false ->
+        nil
+
+      is_list(given) ->
+        merged =
+          Keyword.merge([transport_opts: transport_opts], given, fn
+            :transport_opts, base, override -> Keyword.merge(base, override)
+            _key, _base, override -> override
+          end)
+
+        if connectable?(merged), do: merged
+
+      declared[:host] ->
+        [transport_opts: transport_opts]
+
+      true ->
+        nil
+    end
+  end
+
+  # A transport of the caller's own (the test transport) needs no host.
+  defp connectable?(mqtt),
+    do: Keyword.has_key?(mqtt, :transport) or is_binary(mqtt[:transport_opts][:host])
+
+  defp mqtt_trust_pems(declared, trust_pems) do
+    case declared[:trust_pem_path] do
+      nil -> trust_pems
+      path -> [File.read!(path)]
+    end
   end
 
   defp contract_opts(ctx) do
@@ -351,8 +426,8 @@ defmodule SootDevice.Runtime do
 
   defp warn_no_mqtt(device, what) do
     Logger.warning(
-      "#{inspect(device)} declares #{what} but was started without :mqtt options; " <>
-        "#{what} will not run"
+      "#{inspect(device)} declares #{what} but has no MQTT broker " <>
+        "(`mqtt do host ... end` or the :mqtt start option); #{what} will not run"
     )
   end
 
@@ -368,6 +443,9 @@ defmodule SootDevice.Runtime do
           base_url:
             options[:base_url] || derive_base_url(Keyword.fetch!(ctx.opts, :contract_url)),
           mobius: ctx.mobius[:instance],
+          # With a clock, Mobius re-stamps what it recorded before the
+          # time was known; without one those windows are dropped.
+          pre_sync: if(ctx.mobius[:start?] and ctx.mobius[:clock], do: :keep, else: :drop),
           trust_pems: ctx.trust_pems,
           streams: Enum.map(streams, &stream_config(&1, ctx.serial)),
           outbox_rows: options[:outbox_rows],
@@ -384,8 +462,9 @@ defmodule SootDevice.Runtime do
   def stream_config(stream, serial) do
     report = stream.report
 
-    # Every backend stream template has a device-side `device_id`
-    # column; the pipeline drops the value for schemas without one.
+    # Offered for a `device_id` column; the pipeline leaves it out when
+    # the schema has no such column or marks it server_set (the backend
+    # then fills it from the client certificate).
     static =
       Map.new(stream.constants, &{Atom.to_string(&1.field), &1.value})
       |> Map.put_new("device_id", serial)
@@ -418,9 +497,14 @@ defmodule SootDevice.Runtime do
       field: Atom.to_string(metric.field),
       metric: metric_name(stream, metric),
       type: type,
-      tags: Map.new(metric.tags)
+      tags: Map.new(metric.tags),
+      max_age_s: max_age_s(metric.max_age)
     }
   end
+
+  defp max_age_s(nil), do: nil
+  defp max_age_s(:infinity), do: :infinity
+  defp max_age_s(duration), do: div(Duration.to_ms(duration), 1_000)
 
   # ─── samplers, shadow reports, health ───────────────────────────────
 

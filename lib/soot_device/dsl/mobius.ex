@@ -27,18 +27,26 @@ defmodule SootDevice.Dsl.Mobius do
       ],
       autosave_interval: [
         type: {:or, [:pos_integer, {:in, [nil]}]},
-        default: 300,
+        default: 900,
         doc:
           "Seconds between saves of the history to disk; `nil` saves on clean shutdown " <>
-            "only. History recorded since the last save is lost on power failure."
+            "only. Every save rewrites the whole history file, so this is a trade between " <>
+            "flash wear and what a power cut loses: the history recorded since the last " <>
+            "save, of which only the part not yet uploaded matters (normally one upload " <>
+            "interval of each batch stream, more during an outage). The default is 15 " <>
+            "minutes, 96 writes a day."
       ],
       clock: [
-        type: :atom,
+        type: {:or, [:atom, {:in, [nil]}]},
+        default: SootDeviceProtocol.Telemetry.Clock,
         doc:
-          "A `Mobius.Clock` module (for example `NervesTime`). With one, Mobius holds " <>
-            "back snapshots taken before the clock is set and re-stamps them once it is; " <>
-            "without one they are recorded, and uploaded, with whatever time the device " <>
-            "booted with."
+          "A module with `synchronized?/0` (a `Mobius.Clock`) telling whether the wall " <>
+            "clock is set. Mobius holds back the snapshots it takes before that (its last " <>
+            "100) and re-stamps them with the real time afterwards, and telemetry is not " <>
+            "uploaded until then. The default asks NervesTime when it is running and " <>
+            "otherwise accepts any time later than the firmware build. `nil` means the " <>
+            "clock is never checked by Mobius; data recorded before time sync is then " <>
+            "dropped instead of uploaded with a wrong time."
       ],
       self_metrics?: [
         type: :boolean,

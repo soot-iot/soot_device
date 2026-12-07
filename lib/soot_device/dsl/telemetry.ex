@@ -11,7 +11,7 @@ defmodule SootDevice.Dsl.Telemetry do
 
   defmodule Metric do
     @moduledoc false
-    defstruct [:field, :type, :name, :stat, :tags, __spark_metadata__: nil]
+    defstruct [:field, :type, :name, :stat, :tags, :max_age, __spark_metadata__: nil]
     @type t :: %__MODULE__{}
   end
 
@@ -82,8 +82,19 @@ defmodule SootDevice.Dsl.Telemetry do
         type: {:in, [:last_value, :counter, :sum, :summary]},
         required: true,
         doc:
-          "`:last_value` is the value at the end of each window, `:counter` and `:sum` " <>
-            "the increase over it, `:summary` a statistic of the observations in it."
+          "`:last_value` is the most recent value reported, as long as it is no older " <>
+            "than `max_age`; `:counter` and `:sum` the increase over the window; " <>
+            "`:summary` a statistic of the observations in it."
+      ],
+      max_age: [
+        type: {:or, [Duration.type(), {:in, [:infinity]}]},
+        doc:
+          "`:last_value` metrics: how long a reported value stays valid. A window whose " <>
+            "end is further than this from the last report gets no value for the field: " <>
+            "null if the schema allows it, otherwise the row is not sent. Defaults to the " <>
+            "stream's `resolution`, so a row only carries values reported during its own " <>
+            "window. `:infinity` repeats the last value for ever, which is right for " <>
+            "state that is set once and holds, and wrong for a sensor."
       ],
       name: [
         type: :string,
