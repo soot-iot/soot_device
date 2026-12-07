@@ -203,6 +203,8 @@ defmodule SootDevice.RuntimeTest do
   end
 
   describe "mqtt" do
+    @describetag :tmp_dir
+
     defmodule Broker do
       use SootDevice,
         contract_url: "https://soot.example.com/.well-known/soot/contract",
@@ -259,6 +261,40 @@ defmodule SootDevice.RuntimeTest do
       capture_log(fn ->
         refute MQTT.Client in ids(broker_specs(mqtt: false))
       end)
+    end
+
+    test "the block's own trust PEM and tls? false reach the transport", %{tmp_dir: tmp_dir} do
+      trust = Path.join(tmp_dir, "broker_ca.pem")
+      File.write!(trust, "BROKER-CA")
+
+      code = """
+      defmodule SootDevice.RuntimeTest.Plain do
+        use SootDevice, contract_url: "https://x/c", enroll_url: "https://x/e", serial: "P-1"
+
+        identity do
+          operational_storage :memory
+        end
+
+        mqtt do
+          host "10.0.0.2"
+          port 1883
+          tls? false
+          trust_pem_path #{inspect(trust)}
+        end
+      end
+      """
+
+      [{module, _}] = Code.compile_string(code)
+
+      mqtt =
+        module
+        |> Runtime.child_specs(enrollment_token: "T", trust_pems: ["BACKEND-CA"])
+        |> opts_of(MQTT.Client)
+
+      assert mqtt[:transport_opts][:host] == "10.0.0.2"
+      assert mqtt[:transport_opts][:port] == 1883
+      assert mqtt[:transport_opts][:tls] == false
+      assert mqtt[:transport_opts][:trust_pems] == ["BROKER-CA"]
     end
 
     test "a host given only at start is enough" do
