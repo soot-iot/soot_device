@@ -79,7 +79,10 @@ defmodule SootDevice.MixProject do
       {:telemetry, "~> 1.4"},
       {:telemetry_metrics, "~> 1.2"},
       # On-device health detection over the Mobius history. Pulls in nx
-      # (pure Elixir with the default binary backend).
+      # (pure Elixir with the default binary backend). mobius_smarts
+      # requires `nx ~> 0.7`, so nx stays at 0.13.1 (and complex at
+      # 0.7.0) although nx 1.1.0 exists; this suite passes on nx 1.1.0
+      # with an override, so the requirement in mobius_smarts can go up.
       {:mobius_smarts, github: "lawik/mobius_smarts", branch: "main"},
       # Optional installer tooling — only loaded when the consumer is
       # running `mix igniter.install soot_device`.
