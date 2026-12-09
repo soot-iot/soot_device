@@ -358,6 +358,25 @@ generates:
 bootstrap credentials and the backend's CA certificates into
 `rootfs_overlay/etc/soot/`, where the generated device reads them.
 
+### Nerves targets
+
+A project from `mix nerves.new` lists the targets it can build for in
+`@all_targets` in `mix.exs`, with one `nerves_system_*` dependency each. The
+installer adds the official system that the generator (nerves_bootstrap 1.14
+and later) leaves out: `rpi3a`, for the Raspberry Pi 3 A+. Existing entries
+are kept, a second run changes nothing, and `--no-targets` turns it off. A
+project generated for one target (`mix nerves.new --target ...`) is left as
+it is.
+
+After `mix igniter.new my_device --with nerves.new --install soot_device...`
+the targets are `bbb`, `mangopi_mq_pro`, `qemu_aarch64`, `rpi`, `rpi0`,
+`rpi0_2`, `rpi2`, `rpi3`, `rpi3a`, `rpi4`, `rpi5`, `trellis` and `x86_64`.
+
+`osd32mp1` and `grisp2` are not added. nerves_bootstrap removed them from new
+projects in 1.15.3 until their kernels are updated, and their last releases
+pin an older toolchain and `nerves_system_br` than the other systems:
+with either in `mix.exs`, `mix deps.get` fails to resolve.
+
 For imperative control instead of the DSL, use
 `mix igniter.install soot_device_protocol`.
 

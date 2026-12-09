@@ -61,6 +61,13 @@ defmodule Mix.Tasks.SootDevice.Install.Docs do
         `rel/vm.args.eex`, `config/target.exs` distribution pin,
         `test_helper.exs` patch). Pass `--no-tests` for a bare
         install.
+      * `--targets` / `--no-targets` — when set (default: ON) and the
+        project is a multi-target Nerves project (what `mix nerves.new`
+        generates without `--target`), adds the official Nerves systems
+        the generator leaves out: currently `rpi3a` (Raspberry Pi
+        3 A+), as a target in `@all_targets` plus its
+        `nerves_system_rpi3a` dependency. A project generated for a
+        single target (`mix nerves.new --target ...`) is left as it is.
       * `--bootstrap-cert <path>` / `--bootstrap-key <path>` — copy the
         device's bootstrap credentials into `rootfs_overlay/etc/soot/`,
         where the generated `identity` block reads them.
@@ -88,12 +95,13 @@ if Code.ensure_loaded?(Igniter) do
         schema: [
           example: :boolean,
           tests: :boolean,
+          targets: :boolean,
           yes: :boolean,
           bootstrap_cert: :string,
           bootstrap_key: :string,
           trust_pem: :string
         ],
-        defaults: [example: true, tests: true, yes: false],
+        defaults: [example: true, tests: true, targets: true, yes: false],
         aliases: [y: :yes, e: :example, c: :bootstrap_cert, k: :bootstrap_key, t: :trust_pem]
       }
     end
@@ -113,6 +121,7 @@ if Code.ensure_loaded?(Igniter) do
       |> create_device_module(device_module, health_module, options)
       |> maybe_create_health_module(health_module, options)
       |> maybe_add_os_mon(options)
+      |> maybe_add_missing_targets(options)
       |> seed_application_config(app_name)
       |> add_supervisor_child(device_module, config_module)
       |> maybe_compose_gen_tests(options)
@@ -689,6 +698,158 @@ if Code.ensure_loaded?(Igniter) do
         end)
       else
         igniter
+      end
+    end
+
+    # `mix nerves.new` (nerves_bootstrap 1.14 and later) no longer
+    # lists every official Nerves system: `rpi3a` was replaced by
+    # `rpi0_2` in its default target list, although
+    # `nerves_system_rpi3a` is still released with the other Raspberry
+    # Pi systems and is the one that boots a Raspberry Pi 3 A+. A
+    # multi-target project gets it back here.
+    #
+    # Not added: `osd32mp1` and `grisp2`. nerves_bootstrap 1.15.3
+    # dropped them because their kernels are waiting for an update, and
+    # their last releases pin an older toolchain and `nerves_system_br`
+    # than the other systems do: with either of them in mix.exs,
+    # `mix deps.get` fails to resolve.
+    #
+    # `{target, system dependency, version requirement}`.
+    @extra_targets [{:rpi3a, :nerves_system_rpi3a, "~> 2.0"}]
+
+    defp maybe_add_missing_targets(igniter, options) do
+      if options[:targets] && Igniter.exists?(igniter, "mix.exs") do
+        Igniter.update_elixir_file(igniter, "mix.exs", fn zipper ->
+          {:ok, Enum.reduce(@extra_targets, zipper, &add_target/2)}
+        end)
+      else
+        igniter
+      end
+    end
+
+    # Only a project that already carries several targets and their
+    # systems is extended. One generated with `--target` named its
+    # targets on purpose, and a plain Mix project has neither.
+    defp add_target({target, system, requirement}, zipper) do
+      with {:ok, targets} <- all_targets(zipper),
+           true <- length(targets) > 1,
+           {:ok, _} <- first_system_dep(zipper) do
+        zipper
+        |> add_target_atom(target, targets)
+        |> add_system_dep(target, system, requirement)
+      else
+        _ -> zipper
+      end
+    end
+
+    defp add_target_atom(zipper, target, targets) do
+      if target in targets do
+        zipper
+      else
+        {:ok, list} = all_targets_list(zipper)
+
+        list
+        |> insert_sorted(target, &literal_atom/1, target)
+        |> Sourceror.Zipper.top()
+      end
+    end
+
+    defp add_system_dep(zipper, target, system, requirement) do
+      {:ok, first} = first_system_dep(zipper)
+
+      if has_system_dep?(first, system) do
+        zipper
+      else
+        dep =
+          Sourceror.parse_string!(
+            ~s({#{inspect(system)}, #{inspect(requirement)}, runtime: false, targets: #{inspect(target)}})
+          )
+
+        # `first` is the first `nerves_system_*` entry; its parent is
+        # the deps list.
+        first
+        |> Sourceror.Zipper.up()
+        |> insert_sorted(system, &system_dep_name/1, dep)
+        |> Sourceror.Zipper.top()
+      end
+    end
+
+    # Inserts `quoted` into the list at `zipper`, in front of the first
+    # item whose key (as `key_fun` reads it) sorts after `key`, or
+    # behind the last item that has a key at all.
+    defp insert_sorted(zipper, key, key_fun, quoted) do
+      items = list_items(zipper)
+
+      case Enum.find(items, &(key_fun.(&1) > key and key_fun.(&1) != nil)) do
+        nil ->
+          items
+          |> Enum.reverse()
+          |> Enum.find(&(key_fun.(&1) != nil))
+          |> Sourceror.Zipper.insert_right(quoted)
+
+        item ->
+          Sourceror.Zipper.insert_left(item, quoted)
+      end
+    end
+
+    defp list_items(zipper) do
+      zipper
+      |> Igniter.Code.Common.maybe_move_to_single_child_block()
+      |> Sourceror.Zipper.down()
+      |> Stream.iterate(&Sourceror.Zipper.right/1)
+      |> Enum.take_while(&(&1 != nil))
+    end
+
+    defp all_targets_list(zipper) do
+      with {:ok, zipper} <-
+             Igniter.Code.Module.move_to_attribute_definition(zipper, :all_targets),
+           zipper when zipper != nil <- Sourceror.Zipper.down(zipper),
+           zipper when zipper != nil <- Sourceror.Zipper.down(zipper),
+           true <- Igniter.Code.List.list?(zipper) do
+        {:ok, zipper}
+      else
+        _ -> :error
+      end
+    end
+
+    defp all_targets(zipper) do
+      with {:ok, list} <- all_targets_list(zipper),
+           targets = list |> list_items() |> Enum.map(&literal_atom/1),
+           true <- Enum.all?(targets) do
+        {:ok, targets}
+      else
+        _ -> :error
+      end
+    end
+
+    defp first_system_dep(zipper) do
+      Igniter.Code.Common.move_to(zipper, &(system_dep_name(&1) != nil))
+    end
+
+    defp has_system_dep?(first, system) do
+      first
+      |> Sourceror.Zipper.up()
+      |> list_items()
+      |> Enum.any?(&(system_dep_name(&1) == system))
+    end
+
+    # The name of a `{:nerves_system_*, ...}` dependency tuple, or nil.
+    defp system_dep_name(zipper) do
+      with true <- Igniter.Code.Tuple.tuple?(zipper),
+           {:ok, name} <- Igniter.Code.Tuple.tuple_elem(zipper, 0),
+           name when is_atom(name) and name != nil <- literal_atom(name),
+           true <- name |> Atom.to_string() |> String.starts_with?("nerves_system_") do
+        name
+      else
+        _ -> nil
+      end
+    end
+
+    defp literal_atom(zipper) do
+      case Sourceror.Zipper.node(zipper) do
+        {:__block__, _, [atom]} when is_atom(atom) -> atom
+        atom when is_atom(atom) -> atom
+        _ -> nil
       end
     end
 

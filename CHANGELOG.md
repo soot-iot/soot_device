@@ -4,6 +4,22 @@
 
 Initial public release. Declarative DSL on top of `soot_device_protocol`.
 
+### Installer adds the Raspberry Pi 3 A+ target
+
+* `mix nerves.new` stopped listing `rpi3a` in new projects
+  (nerves_bootstrap 1.14 replaced it with `rpi0_2`), so a generated
+  device project could not be built for a Raspberry Pi 3 A+ without
+  editing `mix.exs`. `mix soot_device.install` now adds `:rpi3a` to
+  `@all_targets` and `{:nerves_system_rpi3a, "~> 2.0", runtime: false,
+  targets: :rpi3a}` to the dependencies of a multi-target Nerves
+  project, next to their neighbours. Entries already there are kept,
+  and a re-run changes nothing. `--no-targets` skips it; a project
+  generated with `mix nerves.new --target ...` is not touched.
+* `osd32mp1` and `grisp2` stay out: upstream removed them from new
+  projects (nerves_bootstrap 1.15.3), and their last releases pin an
+  older toolchain and `nerves_system_br` than the current systems, so
+  `mix deps.get` cannot resolve them side by side.
+
 ### Installer can be re-run on an existing project
 
 * `mix soot_device.install` no longer fails with "File already exists"

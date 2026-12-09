@@ -11,6 +11,7 @@ defmodule Mix.Tasks.SootDevice.InstallTest do
       assert info.schema == [
                example: :boolean,
                tests: :boolean,
+               targets: :boolean,
                yes: :boolean,
                bootstrap_cert: :string,
                bootstrap_key: :string,
@@ -189,6 +190,151 @@ defmodule Mix.Tasks.SootDevice.InstallTest do
 
       diff = diff(result, only: "mix.exs")
       refute diff =~ ":os_mon"
+    end
+  end
+
+  describe "Nerves targets" do
+    # What `mix nerves.new` (nerves_bootstrap 1.17) writes, shortened.
+    @nerves_mix_exs """
+    defmodule Test.MixProject do
+      use Mix.Project
+
+      @app :test
+      @all_targets [
+        :bbb,
+        :qemu_aarch64,
+        :rpi0_2,
+        :rpi3,
+        :rpi4,
+        :x86_64
+      ]
+
+      def project do
+        [app: @app, version: "0.1.0", deps: deps()]
+      end
+
+      def application do
+        [extra_applications: [:logger]]
+      end
+
+      defp deps do
+        [
+          {:nerves, "~> 1.13", runtime: false},
+          {:nerves_pack, "~> 0.7.1", targets: @all_targets},
+
+          # Dependencies for specific targets
+          {:nerves_system_bbb, "~> 2.19", runtime: false, targets: :bbb},
+          {:nerves_system_qemu_aarch64, "~> 0.1", runtime: false, targets: :qemu_aarch64},
+          {:nerves_system_rpi0_2, "~> 2.0", runtime: false, targets: :rpi0_2},
+          {:nerves_system_rpi3, "~> 2.0", runtime: false, targets: :rpi3},
+          {:nerves_system_rpi4, "~> 2.0", runtime: false, targets: :rpi4},
+          {:nerves_system_x86_64, "~> 1.24", runtime: false, targets: :x86_64}
+        ]
+      end
+    end
+    """
+
+    defp mix_exs(igniter) do
+      igniter.rewrite |> Rewrite.source!("mix.exs") |> Rewrite.Source.get(:content)
+    end
+
+    test "adds rpi3a and its system to a multi-target Nerves project, in order" do
+      content =
+        test_project(files: %{"mix.exs" => @nerves_mix_exs})
+        |> Igniter.compose_task("soot_device.install", [])
+        |> mix_exs()
+
+      assert content =~ ~r/:rpi3,\n\s+:rpi3a,\n\s+:rpi4,/
+
+      assert content =~
+               ~r/targets: :rpi3\},\n\s+\{:nerves_system_rpi3a, "~> 2\.0", runtime: false, targets: :rpi3a\},\n\s+\{:nerves_system_rpi4,/
+
+      # Everything that was there still is, and the file is valid Elixir.
+      for target <- ~w(bbb qemu_aarch64 rpi0_2 rpi3 rpi4 x86_64) do
+        assert content =~ "{:nerves_system_#{target}, "
+      end
+
+      assert content =~ "# Dependencies for specific targets"
+      assert {:ok, _} = Code.string_to_quoted(content)
+    end
+
+    test "appends when no existing target sorts after it" do
+      mix_exs =
+        @nerves_mix_exs
+        |> String.replace(~r/\n\s+:rpi4,\n\s+:x86_64/, "")
+        |> String.replace(~r/,\n\s+\{:nerves_system_rpi4.*\n.*x86_64\}/, "")
+
+      refute mix_exs =~ "rpi4"
+      refute mix_exs =~ "x86_64"
+
+      content =
+        test_project(files: %{"mix.exs" => mix_exs})
+        |> Igniter.compose_task("soot_device.install", [])
+        |> mix_exs()
+
+      assert content =~ ~r/:rpi3,\n\s+:rpi3a\n\s+\]/
+
+      assert content =~
+               ~r/targets: :rpi3\},\n\s+\{:nerves_system_rpi3a, "~> 2\.0", runtime: false, targets: :rpi3a\}\n\s+\]/
+    end
+
+    test "is idempotent" do
+      test_project(files: %{"mix.exs" => @nerves_mix_exs})
+      |> Igniter.compose_task("soot_device.install", [])
+      |> apply_igniter!()
+      |> Igniter.compose_task("soot_device.install", [])
+      |> assert_unchanged("mix.exs")
+    end
+
+    test "keeps a system dependency the operator already declared" do
+      mix_exs =
+        String.replace(
+          @nerves_mix_exs,
+          ~s({:nerves_system_rpi4, "~> 2.0", runtime: false, targets: :rpi4},),
+          ~s({:nerves_system_rpi4, "~> 2.0", runtime: false, targets: :rpi4},\n) <>
+            ~s(      {:nerves_system_rpi3a, "~> 2.2", runtime: false, targets: :rpi3a},)
+        )
+
+      content =
+        test_project(files: %{"mix.exs" => mix_exs})
+        |> Igniter.compose_task("soot_device.install", [])
+        |> mix_exs()
+
+      assert content =~ ~s({:nerves_system_rpi3a, "~> 2.2", runtime: false, targets: :rpi3a})
+      refute content =~ ~s({:nerves_system_rpi3a, "~> 2.0")
+      assert content =~ ~r/:rpi3,\n\s+:rpi3a,/
+    end
+
+    test "leaves a single-target project alone" do
+      mix_exs =
+        @nerves_mix_exs
+        |> String.replace(~r/@all_targets \[.*?\]/s, "@all_targets [:qemu_aarch64]")
+
+      content =
+        test_project(files: %{"mix.exs" => mix_exs})
+        |> Igniter.compose_task("soot_device.install", [])
+        |> mix_exs()
+
+      refute content =~ "rpi3a"
+    end
+
+    test "leaves a project that is not a Nerves project alone" do
+      content =
+        test_project(files: %{})
+        |> Igniter.compose_task("soot_device.install", [])
+        |> mix_exs()
+
+      refute content =~ "rpi3a"
+      refute content =~ "all_targets"
+    end
+
+    test "--no-targets leaves mix.exs targets as they are" do
+      content =
+        test_project(files: %{"mix.exs" => @nerves_mix_exs})
+        |> Igniter.compose_task("soot_device.install", ["--no-targets"])
+        |> mix_exs()
+
+      refute content =~ "rpi3a"
     end
   end
 
