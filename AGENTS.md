@@ -16,6 +16,9 @@ Runs on Nerves: keep it pure Elixir, no NIFs, no heavy dependencies.
   Protocol components come from `SootDeviceProtocol.Supervisor.children/1`.
 - `lib/soot_device/{sampler,self_metrics,shadow_reporter}.ex` — the processes
   the DSL starts besides the protocol components.
+- `lib/soot_device/health.ex`, `health/source.ex` — starts MobiusSmarts, reads
+  its status in plain words, and applies the `watch` tolerances in the data
+  source MobiusSmarts reads through (a workaround, see the moduledoc).
 - `lib/mix/tasks/` and `priv/templates/tests/` — the Igniter installer, the
   test generator and the files it copies into a user's project.
 
@@ -48,6 +51,11 @@ Runs on Nerves: keep it pure Elixir, no NIFs, no heavy dependencies.
   in `soot_device_protocol` (Mosquitto, and EMQX with ash_mqtt's ACLs).
 - mobius, arrow and mobius_smarts are tracked from GitHub `main`. Read their
   source under `deps/` before relying on an API.
+- A change to the `health` defaults is tried against the recorded device
+  series in `test/fixtures/health/` (`test/soot_device/health_replay_test.exs`,
+  which drives MobiusSmarts' own replay harness from `deps/`). Reaching
+  `:active` is half of it: check that nothing is reported on the recording and
+  that the injected changes still are.
 - Everything CI runs must pass with no warnings: `mix deps.unlock
   --check-unused`, `mix deps.audit`, `mix format --check-formatted`,
   `mix compile --warnings-as-errors`, `mix credo --strict`, `mix sobelow`,

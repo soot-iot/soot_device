@@ -222,7 +222,7 @@ cross-metric novelty.
 
 ```elixir
 health do
-  watch "sensor.environment.temperature_c", ceiling: 85.0
+  watch "sensor.environment.temperature_c", ceiling: 85.0, tolerance: {:absolute, 0.5}
   trend_resolution {1, :hour}     # required once a watch has a ceiling/floor
   # false_alarm_every {2, :week}
   # enabled? false
@@ -231,9 +231,80 @@ end
 
 `MyDevice.health()` returns `{:ok, status}` with MobiusSmarts' status map
 (`:level` is `:ok`, `:watch`, `:degraded` or `:critical`; `:findings` lists
-active conditions) or `{:error, :not_running}`. Findings are also emitted as
+active conditions; `:metrics` says for each watched metric whether detection
+is running) or `{:error, :not_running}`. Findings are also emitted as
 `[:mobius_smarts, :finding, ...]` telemetry events. Delivering alerts is left
 to the application.
+
+### What to expect, and when
+
+A metric is watched once MobiusSmarts has a baseline for it, and a baseline
+needs 60 consecutive one-minute windows in which the level did not change. So
+for the first hour after boot every metric reads `detection: :learning`:
+
+```elixir
+%{metric: "soot_device.vm.process_count", detection: :learning,
+  learning: %{reason: :insufficient, windows: 43, needed: 60, seen: 43, stalls: 0, eta_s: 1020},
+  explanation: "Learning: 43 of 60 windows collected; detection starts in about 17 min if the metric holds steady."}
+```
+
+`windows` is the count that has to reach `needed`. `seen` is every window in
+view and may pass `needed` without anything happening. If the level changes
+while learning, `windows` starts again, `reason` becomes `:unsettled` and
+`stalls` goes up by one; `eta_s` is then the earliest possible time, not a
+forecast. `SootDevice.Health` describes every field.
+
+On an idle Raspberry Pi 3 A+ (the recording the tests replay,
+`test/fixtures/health/rpi3a_idle.csv`) the process count and the run queue
+were watched 60 minutes after boot. BEAM memory climbed from 31 to 52 MB in
+the first 50 minutes and fell back twice before it stayed near 50 MB, and
+was watched some 85 to 130 minutes after boot (it depends on the minute the
+device boots in). From then on the healthy reading is `level: :ok`,
+`findings: []` and `detection: :active` for every metric.
+
+Baselines are held in memory. After a restart MobiusSmarts fits them again
+from the history Mobius saved, which is immediate when the device was away
+for less than three minutes and the metric looks as it did before, and costs
+the learning period again otherwise (a power cut loses the history since the
+last autosave, 15 minutes apart by default, which is a gap of its own; BEAM
+memory needs its time after every boot).
+
+### Tolerance
+
+MobiusSmarts sizes every threshold from the metric's own window-to-window
+noise. A polled gauge on an idle device has next to none (the process count
+of the Pi sat at 299 or 300, so one more process was a change of level), or
+moves in steps (BEAM memory, as processes grow and are collected). Left
+alone, such a metric either never gets a baseline or reports trifles. A
+`tolerance` says how large a change is worth knowing about: `{:relative,
+0.1}` is 10 % of the value, `{:absolute, 0.5}` is in the metric's unit. The
+self-metrics have one each (`SootDevice.SelfMetrics.tolerances/0`):
+
+| metric          | tolerance      |
+| --------------- | -------------- |
+| `memory_kb`     | 10 %           |
+| `process_count` | 5 %            |
+| `run_queue`     | 0.25           |
+
+On a metric that is otherwise still, a sustained change of the size of the
+tolerance is reported after about twenty minutes, twice the tolerance within
+about seven, more than 3.5 times within three, and half of it or less never.
+Injected into the Pi recording: 15 % more memory, a leak of half a megabyte a
+minute, fifty more processes, two more processes a minute or a run queue of
+0.5 were all reported; ten more processes (an SSH session) or one runnable
+process seen once a minute were not. To choose differently, declare the watch
+yourself: `watch "soot_device.vm.memory_kb", tolerance: {:relative, 0.2}`
+replaces the default entry. A `watch` without a tolerance is passed to
+MobiusSmarts as it is, which suits a metric with real noise of its own (a
+duration, a sensor reading).
+
+MobiusSmarts has no such setting itself, so soot_device applies the tolerance
+in the data source MobiusSmarts reads through: every window average the
+detectors see is moved up or down by the tolerance in a fixed, balanced
+pattern, which makes the tolerance the metric's noise
+(`SootDevice.Health.Source`; the stored and uploaded data are untouched, and
+the values quoted in a finding are off by up to the tolerance). It is a
+workaround and is marked as one.
 
 ## MQTT: shadow, commands, actions and topics
 

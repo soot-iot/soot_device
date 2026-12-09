@@ -4,6 +4,44 @@
 
 Initial public release. Declarative DSL on top of `soot_device_protocol`.
 
+### Health detection that leaves `:learning`
+
+On a Raspberry Pi 3 A+ the watched self-metrics stayed in `detection:
+:learning` with a count that kept starting again. The recorded series is
+now a test fixture (`test/fixtures/health/rpi3a_idle.csv`) and the tests
+replay it through MobiusSmarts.
+
+* MobiusSmarts sizes every threshold from a metric's own window-to-window
+  noise. An idle BEAM's process count has next to none (one more process
+  was a change of level) and its memory moves in garbage-collection
+  steps, so for hours neither got a baseline, and the one the process
+  count did get put the device at `level: :degraded` over a single
+  extra process. A `watch` now takes
+  `tolerance: {:relative, 0.1}` or `{:absolute, 0.5}`, the size of
+  change worth reporting, and the watched self-metrics have one each
+  (`SootDevice.SelfMetrics.tolerances/0`: memory 10 %, process count
+  5 %, run queue 0.25). Replayed on the recording, the process count
+  and the run queue are watched 60 minutes after boot and memory
+  within two and a quarter hours, nothing is reported, and an injected
+  leak, step or busy run queue is.
+* The tolerance is applied in `SootDevice.Health.Source`, the data
+  source MobiusSmarts now reads through: it moves every window average
+  the detectors see up or down by the tolerance in a fixed balanced
+  pattern, which makes the tolerance the metric's noise. Stored and
+  uploaded data are untouched. This is a workaround for a setting
+  MobiusSmarts lacks and is to be removed when it has one.
+* `health/0` adds an `:explanation` sentence to every metric entry
+  ("Learning: the level changed 8 min ago and the count started again
+  (2 restarts so far). It needs 60 min without a change, so not before
+  52 min from now."). `SootDevice.Health` documents the status fields:
+  `windows` is what has to reach `needed`, `seen` is not; `eta_s` is the
+  earliest possible time.
+* A `watch` of a self-metric replaces the default entry instead of
+  watching the metric twice.
+* The README says what to expect after boot and what a restart costs:
+  baselines are kept in memory and fitted again from the saved Mobius
+  history.
+
 ### Generated QEMU helper boots the newest firmware
 
 * `<App>.QEMU.firmware_image_path/0` (scaffolded by
