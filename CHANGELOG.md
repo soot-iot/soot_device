@@ -4,6 +4,19 @@
 
 Initial public release. Declarative DSL on top of `soot_device_protocol`.
 
+### Generated QEMU helper boots the newest firmware
+
+* `<App>.QEMU.firmware_image_path/0` (scaffolded by
+  `mix soot_device.gen.tests`) preferred any existing `.img` over a
+  newer `.fw`. After one boot of a firmware built without
+  `MIX_ENV=test` (no distribution, so the tests fail with
+  `:node_did_not_appear`), a correct rebuild was never picked up. It
+  now converts and boots the newest `.fw`. The generated
+  `qemu_test.exs` names the right build command
+  (`MIX_TARGET=qemu_aarch64 MIX_ENV=test mix firmware`). Existing
+  projects: delete `_build/qemu_aarch64_*/nerves/images/*.img`, or
+  copy the function from `priv/templates/tests/qemu.ex`.
+
 ### Installer adds the Raspberry Pi 3 A+ target
 
 * `mix nerves.new` stopped listing `rpi3a` in new projects

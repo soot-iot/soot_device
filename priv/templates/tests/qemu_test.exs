@@ -9,7 +9,7 @@ defmodule MyDevice.QEMUTest do
 
   ## Running
 
-      MIX_TARGET=qemu_aarch64 mix firmware
+      MIX_TARGET=qemu_aarch64 MIX_ENV=test mix firmware
       mix test --include qemu
 
   Tests are tagged `@moduletag :qemu` and excluded by default in

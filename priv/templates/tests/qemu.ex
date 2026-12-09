@@ -169,15 +169,19 @@ defmodule MyDevice.QEMU do
   `_build/qemu_aarch64_*/nerves/images/`.
 
   `mix firmware` produces a `.fw` file (an `fwup` archive) — QEMU
-  needs a raw disk image. If only the `.fw` exists, this function
+  needs a raw disk image. This function takes the newest `.fw` and
   shells out to `fwup -a -t complete -d <name>.img -i <name>.fw`
   to produce one beside it. Subsequent calls reuse the cached
-  `.img` until the `.fw` is rebuilt newer than it.
+  `.img` until the `.fw` is rebuilt newer than it. The newest `.fw`
+  wins over an `.img` left by an earlier build (for instance one
+  built without `MIX_ENV=test`, which has no distribution and cannot
+  be reached). Without a `.fw` or without `fwup`, the newest existing
+  `.img` is used.
   """
   @spec firmware_image_path() :: String.t() | nil
   def firmware_image_path do
-    case latest_image() do
-      nil -> maybe_build_image()
+    case maybe_build_image() do
+      nil -> latest_image()
       img -> img
     end
   end
