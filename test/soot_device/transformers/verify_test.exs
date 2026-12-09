@@ -116,6 +116,18 @@ defmodule SootDevice.Transformers.VerifyTest do
              options nonsense: true
            end
            """) == ""
+
+    assert errors("""
+           health do
+             watch "sensor.temperature", tolerance: {:relative, 0}
+           end
+           """) =~ "the tolerance must be positive"
+
+    assert errors("""
+           health do
+             watch "sensor.temperature", tolerance: {:absolute, 0.5}
+           end
+           """) == ""
   end
 
   describe "max_age" do

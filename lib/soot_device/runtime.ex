@@ -15,7 +15,7 @@ defmodule SootDevice.Runtime do
       ├─ SootDeviceProtocol.Telemetry.Pipeline   (with `telemetry` streams)
       ├─ SootDevice.ShadowReporter    (for shadow `report` declarations)
       ├─ SootDevice.Sampler           (one per `sample`, one for self-metrics)
-      └─ MobiusSmarts                 (unless `health do enabled? false end`)
+      └─ MobiusSmarts                 (unless `health do enabled? false end`; `SootDevice.Health`)
 
   The protocol components come from
   `SootDeviceProtocol.Supervisor.children/1`, which also hands every new
@@ -194,35 +194,28 @@ defmodule SootDevice.Runtime do
   defp telemetry_metric(:sum, name, opts), do: Metrics.sum(name, opts)
   defp telemetry_metric(:summary, name, opts), do: Metrics.summary(name, opts)
 
-  @doc "The MobiusSmarts configuration for `device`, or `nil` when health detection is off."
+  @doc """
+  The MobiusSmarts configuration for `device`, or `nil` when health
+  detection is off. It reads through `SootDevice.Health.Source`, which
+  applies `health_tolerances/2`.
+  """
   @spec health_config(SootDevice.Info.device(), keyword()) :: keyword() | nil
   def health_config(device, extra_opts \\ []) do
     health = Info.health_options(device)
     mobius = mobius_options(device, extra_opts)
 
-    self_watches =
-      if health[:watch_self_metrics?] and mobius[:self_metrics?],
-        do: SelfMetrics.watched(),
-        else: []
-
-    declared =
-      for watch <- Info.health_watches(device) do
-        [metric: watch.metric, tags: Map.new(watch.tags), histogram: watch.histogram]
-        |> put_present(:ceiling, watch.ceiling)
-        |> put_present(:floor, watch.floor)
-      end
-
     cond do
       not health[:enabled?] or Keyword.get(extra_opts, :health) == false ->
         nil
 
-      self_watches == [] and declared == [] ->
+      health_watches(device, extra_opts) == [] ->
         nil
 
       true ->
         [
-          watch: self_watches ++ declared,
+          watch: Enum.map(health_watches(device, extra_opts), &elem(&1, 0)),
           mobius_instance: mobius[:instance],
+          source: SootDevice.Health.Source,
           resolution: health[:resolution],
           false_alarm_every: health[:false_alarm_every],
           novelty: health[:novelty]
@@ -230,6 +223,54 @@ defmodule SootDevice.Runtime do
         |> put_present(:trend_resolution, health[:trend_resolution])
         |> Keyword.merge(health[:options])
     end
+  end
+
+  @doc """
+  The tolerance of each watched metric that has one, as
+  `%{{metric, tags} => tolerance}`: those of the watched self-metrics
+  (`SootDevice.SelfMetrics.tolerances/0`) and of each `watch` that
+  declares one.
+  """
+  @spec health_tolerances(SootDevice.Info.device(), keyword()) :: %{
+          optional({String.t(), map()}) => SootDevice.Health.tolerance()
+        }
+  def health_tolerances(device, extra_opts \\ []) do
+    for {entry, tolerance} <- health_watches(device, extra_opts), tolerance != nil, into: %{} do
+      case entry do
+        name when is_binary(name) -> {{name, %{}}, tolerance}
+        entry -> {{entry[:metric], entry[:tags]}, tolerance}
+      end
+    end
+  end
+
+  # `{MobiusSmarts watch entry, tolerance | nil}` pairs: the watched
+  # self-metrics, then the declared watches. A declared watch of a
+  # self-metric replaces the default entry.
+  defp health_watches(device, extra_opts) do
+    health = Info.health_options(device)
+    mobius = mobius_options(device, extra_opts)
+
+    declared =
+      for watch <- Info.health_watches(device) do
+        entry =
+          [metric: watch.metric, tags: Map.new(watch.tags), histogram: watch.histogram]
+          |> put_present(:ceiling, watch.ceiling)
+          |> put_present(:floor, watch.floor)
+
+        {entry, watch.tolerance}
+      end
+
+    redeclared = for {entry, _tolerance} <- declared, entry[:tags] == %{}, do: entry[:metric]
+
+    self_watches =
+      if health[:watch_self_metrics?] and mobius[:self_metrics?] do
+        tolerances = SelfMetrics.tolerances()
+        for name <- SelfMetrics.watched(), name not in redeclared, do: {name, tolerances[name]}
+      else
+        []
+      end
+
+    self_watches ++ declared
   end
 
   @doc "The process name of one of `device`'s components."
@@ -642,7 +683,11 @@ defmodule SootDevice.Runtime do
 
       config ->
         [
-          Supervisor.child_spec({MobiusSmarts, name: name(ctx.device, :health), config: config},
+          Supervisor.child_spec(
+            {SootDevice.Health,
+             name: name(ctx.device, :health),
+             config: config,
+             tolerances: health_tolerances(ctx.device, ctx.opts)},
             id: MobiusSmarts
           )
         ]

@@ -44,7 +44,7 @@ defmodule SootDevice.Test.TestDevice do
   end
 
   health do
-    watch("sensor.environment.temperature_c", ceiling: 85.0)
+    watch("sensor.environment.temperature_c", ceiling: 85.0, tolerance: {:absolute, 0.5})
     trend_resolution({1, :hour})
   end
 

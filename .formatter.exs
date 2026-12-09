@@ -59,6 +59,7 @@ spark_locals_without_parens = [
   stream: 2,
   tags: 1,
   timestamp_field: 1,
+  tolerance: 1,
   tls: 1,
   trend_resolution: 1,
   trust_pem_path: 1,

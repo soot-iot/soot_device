@@ -524,11 +524,49 @@ defmodule SootDevice.RuntimeTest do
 
     assert %MobiusSmarts.Config{} = MobiusSmarts.Config.new!(config)
 
+    # MobiusSmarts reads through the source that applies the tolerances:
+    # those of the self-metrics, and the declared watch's own.
+    assert config[:source] == SootDevice.Health.Source
+
+    assert Runtime.health_tolerances(TestDevice) == %{
+             {"soot_device.vm.memory_kb", %{}} => {:relative, 0.1},
+             {"soot_device.vm.process_count", %{}} => {:relative, 0.05},
+             {"soot_device.vm.run_queue", %{}} => {:absolute, 0.25},
+             {"sensor.environment.temperature_c", %{}} => {:absolute, 0.5}
+           }
+
     smarts = opts_of(specs(), MobiusSmarts)
     assert smarts[:name] == Runtime.name(TestDevice, :health)
+    assert smarts[:config] == config
+    assert smarts[:tolerances] == Runtime.health_tolerances(TestDevice)
 
     refute MobiusSmarts in ids(specs(health: false))
     assert Runtime.health_config(TestDevice, health: false) == nil
+  end
+
+  test "health: a watch of a self-metric replaces the default entry and its tolerance" do
+    defmodule OwnMemoryWatch do
+      use SootDevice,
+        contract_url: "https://soot.example.com/.well-known/soot/contract",
+        enroll_url: "https://soot.example.com/enroll",
+        serial: "OWN-MEMORY-WATCH"
+
+      health do
+        watch "soot_device.vm.memory_kb", tolerance: {:relative, 0.3}
+        watch "soot_device.vm.run_queue"
+      end
+    end
+
+    assert [
+             "soot_device.vm.process_count",
+             [metric: "soot_device.vm.memory_kb", tags: %{}, histogram: false],
+             [metric: "soot_device.vm.run_queue", tags: %{}, histogram: false]
+           ] = Runtime.health_config(OwnMemoryWatch)[:watch]
+
+    assert Runtime.health_tolerances(OwnMemoryWatch) == %{
+             {"soot_device.vm.memory_kb", %{}} => {:relative, 0.3},
+             {"soot_device.vm.process_count", %{}} => {:relative, 0.05}
+           }
   end
 
   test "use SootDevice without :contract_url or :serial raises" do

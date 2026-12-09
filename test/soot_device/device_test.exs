@@ -424,6 +424,7 @@ defmodule SootDevice.DeviceTest do
   test "self-metrics are recorded and health status is available" do
     assert {:ok, %{level: level, metrics: metrics}} = Device.health()
     assert level in [:ok, :watch, :degraded, :critical]
+    assert Enum.all?(metrics, &(is_binary(&1.explanation) and &1.detection == :learning))
 
     assert Enum.map(metrics, & &1.metric) |> Enum.sort() ==
              [

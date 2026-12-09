@@ -3,7 +3,8 @@ defmodule SootDevice.Transformers.VerifyHealth do
   Builds the MobiusSmarts configuration the `health` block describes at
   compile time, so a value MobiusSmarts would reject at boot (an
   unknown key, a ceiling without `trend_resolution`, a budget shorter
-  than the resolution) is a compile error instead. (A transformer rather than a Spark
+  than the resolution) is a compile error instead, as is a `watch`
+  tolerance that is not positive. (A transformer rather than a Spark
   verifier, whose failures are only warnings.)
   """
 
@@ -13,6 +14,13 @@ defmodule SootDevice.Transformers.VerifyHealth do
 
   @impl true
   def transform(dsl_state) do
+    for {{metric, _tags}, {_kind, amount} = tolerance} <-
+          SootDevice.Runtime.health_tolerances(dsl_state),
+        amount <= 0 do
+      raise ArgumentError,
+            "watch #{inspect(metric)}: the tolerance must be positive, got: #{inspect(tolerance)}"
+    end
+
     case SootDevice.Runtime.health_config(dsl_state) do
       nil ->
         {:ok, dsl_state}

@@ -262,16 +262,24 @@ defmodule SootDevice do
   @doc """
   The device's health as MobiusSmarts sees it: `{:ok, status}` with the
   map `MobiusSmarts.status/1` returns (`:level` is `:ok`, `:watch`,
-  `:degraded` or `:critical`, `:findings` lists the active conditions),
+  `:degraded` or `:critical`, `:findings` lists the active conditions,
+  `:metrics` says for each watched metric whether detection is running),
   or `{:error, :not_running}` when health detection is disabled or not
   started.
+
+  Each entry of `:metrics` also carries an `:explanation` sentence.
+  `SootDevice.Health` describes the fields, how long learning takes and
+  what a restart costs.
 
   Findings are also published as `[:mobius_smarts, :finding, ...]`
   telemetry events; delivering alerts is up to the application.
   """
   @spec health(module()) :: {:ok, map()} | {:error, :not_running}
   def health(device) do
-    {:ok, MobiusSmarts.status(Runtime.name(device, :health))}
+    status = MobiusSmarts.status(Runtime.name(device, :health))
+    resolution = Keyword.fetch!(Runtime.health_config(device), :resolution)
+
+    {:ok, SootDevice.Health.explain(status, MobiusSmarts.Config.seconds(resolution))}
   rescue
     ArgumentError -> {:error, :not_running}
   end
