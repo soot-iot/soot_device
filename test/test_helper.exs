@@ -1,3 +1,8 @@
+# MobiusSmarts' replay harness: its Watcher tick with a virtual clock.
+# It lives in the dependency's test support, so it is loaded from the
+# checkout. `SootDevice.Test.HealthReplay` drives it.
+Code.require_file(Path.join(Mix.Project.deps_paths()[:mobius_smarts], "test/support/replay.ex"))
+
 ExUnit.start(
   capture_log: true,
   exclude: [
