@@ -1,6 +1,6 @@
 defmodule SootDevice.HealthReplayTest do
-  # The self-metrics of an idle Raspberry Pi 3 A+, recorded from boot
-  # (test/fixtures/health/rpi3a_idle.csv), replayed through MobiusSmarts
+  # The self-metrics of an idle Raspberry Pi 3 A+, recorded for the 190
+  # minutes from boot (test/fixtures/health/rpi3a_idle.csv), replayed through MobiusSmarts
   # as a device with the default `health` configuration watches them.
   #
   # The owner's observation on that device was that the watched metrics
@@ -103,6 +103,16 @@ defmodule SootDevice.HealthReplayTest do
 
       assert_in_delta result.baseline.target, 49_842, 1
       assert_in_delta result.baseline.sigma_avg, 195.1, 0.1
+
+      # A minute later memory fell by 3 MB (an SSH session had just
+      # ended). Sixteen minutes on, the device reported `jumped`,
+      # `wobbling` ("erratic, a pre-failure signature") and
+      # `drifting_down` for it, all critical. So does the replay.
+      raised = HealthReplay.conditions(result)
+      assert :jumped in raised
+      assert :wobbling in raised
+      assert :drifting_down in raised
+      assert result.status.level == :degraded
     end
 
     test "process count: one more process is a change of level" do
@@ -235,10 +245,10 @@ defmodule SootDevice.HealthReplayTest do
       assert_found(@processes, more, [:jumped])
     end
 
-    test "ten more processes, an SSH session's worth, are not reported" do
+    test "ten more processes for ten minutes, an SSH session's worth, are not reported" do
       session =
-        inject(windows(@processes), 140, fn window, _ ->
-          %{window | average: window.average + 10}
+        inject(windows(@processes), 140, fn window, since ->
+          if since <= 10, do: %{window | average: window.average + 10}, else: window
         end)
 
       refute_found(@processes, session)
@@ -260,10 +270,10 @@ defmodule SootDevice.HealthReplayTest do
       assert_found(@run_queue, half, [:drifting_up, :shifted_up])
     end
 
-    test "one runnable process seen once a minute is not reported" do
+    test "one runnable process seen once a minute for twenty minutes is not reported" do
       ticking =
-        inject(windows(@run_queue), 140, fn window, _ ->
-          %{window | average: 1 / 6, std_dev: 0.41}
+        inject(windows(@run_queue), 140, fn window, since ->
+          if since <= 20, do: %{window | average: 1 / 6, std_dev: 0.41}, else: window
         end)
 
       refute_found(@run_queue, ticking)

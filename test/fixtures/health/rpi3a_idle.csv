@@ -7,7 +7,7 @@
 #
 # boot (BEAM start): 2026-12-09T19:27:12Z (1796844432)
 # SSH sessions that read the data (each one starts processes and allocates memory
-# on the device): 2026-12-09T20:45:23Z, 2026-12-09T20:51:39Z, 2026-12-09T22:22:09Z
+# on the device): 2026-12-09T20:45:23Z, 2026-12-09T20:51:39Z, 2026-12-09T22:22:09Z, 2026-12-09T22:38:30Z
 # The operator's own SSH sessions, a number of short ones, fell before the first of
 # these; two of them were at about 20:11Z and 20:44Z. Nobody connected between
 # 20:52Z and 22:22Z.
@@ -185,7 +185,23 @@ soot_device.vm.memory_kb,1796854680,49605.833333333336,306.87614222462236,6
 soot_device.vm.memory_kb,1796854740,50116.833333333336,341.30304227572697,6
 soot_device.vm.memory_kb,1796854800,48070.333333333336,1074.2784865511674,6
 soot_device.vm.memory_kb,1796854860,49734.5,1011.4802519080637,6
-soot_device.vm.memory_kb,1796854920,50168.333333333336,97.94420180283171,6
+soot_device.vm.memory_kb,1796854920,50168.333333333336,97.94420180218259,6
+soot_device.vm.memory_kb,1796854980,51357.833333333336,736.6989661094053,6
+soot_device.vm.memory_kb,1796855040,49639.333333333336,819.0527862516961,6
+soot_device.vm.memory_kb,1796855100,48966.666666666664,171.0691867832038,6
+soot_device.vm.memory_kb,1796855160,49296.5,275.60170536482536,6
+soot_device.vm.memory_kb,1796855220,49098.5,251.67181010196592,6
+soot_device.vm.memory_kb,1796855280,49424.5,476.59490135753657,6
+soot_device.vm.memory_kb,1796855340,49072.0,253.64463329627142,6
+soot_device.vm.memory_kb,1796855400,49254.0,248.90640811357187,6
+soot_device.vm.memory_kb,1796855460,49105.5,241.71284616254883,6
+soot_device.vm.memory_kb,1796855520,49845.833333333336,647.9785233066499,6
+soot_device.vm.memory_kb,1796855580,48883.666666666664,394.622688991227,6
+soot_device.vm.memory_kb,1796855640,49184.833333333336,411.4012234627732,6
+soot_device.vm.memory_kb,1796855700,49702.333333333336,398.1701478848793,6
+soot_device.vm.memory_kb,1796855760,49845.833333333336,629.2107490075696,6
+soot_device.vm.memory_kb,1796855820,48353.833333333336,1340.5956014648093,6
+soot_device.vm.memory_kb,1796855880,49048.0,1705.452080827837,6
 soot_device.vm.process_count,1796844540,293.875,4.257346591481601,8
 soot_device.vm.process_count,1796844600,295.5,4.929503017546495,6
 soot_device.vm.process_count,1796844660,300.0,0.0,6
@@ -360,6 +376,22 @@ soot_device.vm.process_count,1796854740,300.0,0.0,6
 soot_device.vm.process_count,1796854800,300.0,0.0,6
 soot_device.vm.process_count,1796854860,300.0,0.0,6
 soot_device.vm.process_count,1796854920,300.0,0.0,6
+soot_device.vm.process_count,1796854980,300.0,0.0,6
+soot_device.vm.process_count,1796855040,300.0,0.0,6
+soot_device.vm.process_count,1796855100,300.0,0.0,6
+soot_device.vm.process_count,1796855160,300.0,0.0,6
+soot_device.vm.process_count,1796855220,300.0,0.0,6
+soot_device.vm.process_count,1796855280,300.0,0.0,6
+soot_device.vm.process_count,1796855340,300.0,0.0,6
+soot_device.vm.process_count,1796855400,300.0,0.0,6
+soot_device.vm.process_count,1796855460,300.0,0.0,6
+soot_device.vm.process_count,1796855520,300.0,0.0,6
+soot_device.vm.process_count,1796855580,300.0,0.0,6
+soot_device.vm.process_count,1796855640,300.0,0.0,6
+soot_device.vm.process_count,1796855700,300.0,0.0,6
+soot_device.vm.process_count,1796855760,300.0,0.0,6
+soot_device.vm.process_count,1796855820,300.0,0.0,6
+soot_device.vm.process_count,1796855880,300.0,0.0,6
 soot_device.vm.run_queue,1796844540,0.25,0.4629100498862757,8
 soot_device.vm.run_queue,1796844600,0.16666666666666666,0.408248290463863,6
 soot_device.vm.run_queue,1796844660,0.0,0.0,6
@@ -534,6 +566,22 @@ soot_device.vm.run_queue,1796854740,0.0,0.0,6
 soot_device.vm.run_queue,1796854800,0.0,0.0,6
 soot_device.vm.run_queue,1796854860,0.0,0.0,6
 soot_device.vm.run_queue,1796854920,0.0,0.0,6
+soot_device.vm.run_queue,1796854980,0.16666666666666666,0.408248290463863,6
+soot_device.vm.run_queue,1796855040,0.0,0.0,6
+soot_device.vm.run_queue,1796855100,0.0,0.0,6
+soot_device.vm.run_queue,1796855160,0.16666666666666666,0.408248290463863,6
+soot_device.vm.run_queue,1796855220,0.0,0.0,6
+soot_device.vm.run_queue,1796855280,0.16666666666666666,0.408248290463863,6
+soot_device.vm.run_queue,1796855340,0.0,0.0,6
+soot_device.vm.run_queue,1796855400,0.0,0.0,6
+soot_device.vm.run_queue,1796855460,0.0,0.0,6
+soot_device.vm.run_queue,1796855520,0.0,0.0,6
+soot_device.vm.run_queue,1796855580,0.0,0.0,6
+soot_device.vm.run_queue,1796855640,0.0,0.0,6
+soot_device.vm.run_queue,1796855700,0.0,0.0,6
+soot_device.vm.run_queue,1796855760,0.0,0.0,6
+soot_device.vm.run_queue,1796855820,0.0,0.0,6
+soot_device.vm.run_queue,1796855880,0.0,0.0,6
 soot_device.vm.atom_count,1796844540,28831.0,1007.6829149801326,8
 soot_device.vm.atom_count,1796844600,30272.166666666668,335.0286057438479,6
 soot_device.vm.atom_count,1796844660,30923.0,0.0,6
@@ -708,6 +756,22 @@ soot_device.vm.atom_count,1796854740,32905.0,0.0,6
 soot_device.vm.atom_count,1796854800,32905.0,0.0,6
 soot_device.vm.atom_count,1796854860,32905.0,0.0,6
 soot_device.vm.atom_count,1796854920,32905.0,0.0,6
+soot_device.vm.atom_count,1796854980,32910.0,2.449489742783178,6
+soot_device.vm.atom_count,1796855040,32911.0,0.0,6
+soot_device.vm.atom_count,1796855100,32911.0,0.0,6
+soot_device.vm.atom_count,1796855160,32911.0,0.0,6
+soot_device.vm.atom_count,1796855220,32911.0,0.0,6
+soot_device.vm.atom_count,1796855280,32911.0,0.0,6
+soot_device.vm.atom_count,1796855340,32911.0,0.0,6
+soot_device.vm.atom_count,1796855400,32911.0,0.0,6
+soot_device.vm.atom_count,1796855460,32911.0,0.0,6
+soot_device.vm.atom_count,1796855520,32911.0,0.0,6
+soot_device.vm.atom_count,1796855580,32911.0,0.0,6
+soot_device.vm.atom_count,1796855640,32911.0,0.0,6
+soot_device.vm.atom_count,1796855700,32911.0,0.0,6
+soot_device.vm.atom_count,1796855760,32911.0,0.0,6
+soot_device.vm.atom_count,1796855820,32911.0,0.0,6
+soot_device.vm.atom_count,1796855880,32911.0,0.0,6
 soot_device.vm.port_count,1796844540,17.75,1.0350983390135313,8
 soot_device.vm.port_count,1796844600,17.5,0.5477225575051661,6
 soot_device.vm.port_count,1796844660,18.0,0.0,6
@@ -882,3 +946,19 @@ soot_device.vm.port_count,1796854740,18.0,0.0,6
 soot_device.vm.port_count,1796854800,18.0,0.0,6
 soot_device.vm.port_count,1796854860,18.0,0.0,6
 soot_device.vm.port_count,1796854920,18.0,0.0,6
+soot_device.vm.port_count,1796854980,18.0,0.0,6
+soot_device.vm.port_count,1796855040,18.166666666666668,0.408248290463863,6
+soot_device.vm.port_count,1796855100,18.0,0.0,6
+soot_device.vm.port_count,1796855160,18.0,0.0,6
+soot_device.vm.port_count,1796855220,18.0,0.0,6
+soot_device.vm.port_count,1796855280,18.0,0.0,6
+soot_device.vm.port_count,1796855340,18.0,0.0,6
+soot_device.vm.port_count,1796855400,18.0,0.0,6
+soot_device.vm.port_count,1796855460,18.0,0.0,6
+soot_device.vm.port_count,1796855520,18.0,0.0,6
+soot_device.vm.port_count,1796855580,18.0,0.0,6
+soot_device.vm.port_count,1796855640,18.0,0.0,6
+soot_device.vm.port_count,1796855700,18.0,0.0,6
+soot_device.vm.port_count,1796855760,18.0,0.0,6
+soot_device.vm.port_count,1796855820,18.0,0.0,6
+soot_device.vm.port_count,1796855880,18.0,0.0,6

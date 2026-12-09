@@ -291,8 +291,8 @@ tolerance is reported after about twenty minutes, twice the tolerance within
 about seven, more than 3.5 times within three, and half of it or less never.
 Injected into the Pi recording: 15 % more memory, a leak of half a megabyte a
 minute, fifty more processes, two more processes a minute or a run queue of
-0.5 were all reported; ten more processes (an SSH session) or one runnable
-process seen once a minute were not. To choose differently, declare the watch
+0.5 were all reported; ten more processes for ten minutes (an SSH session)
+or one runnable process seen once a minute for twenty minutes were not. To choose differently, declare the watch
 yourself: `watch "soot_device.vm.memory_kb", tolerance: {:relative, 0.2}`
 replaces the default entry. A `watch` without a tolerance is passed to
 MobiusSmarts as it is, which suits a metric with real noise of its own (a
