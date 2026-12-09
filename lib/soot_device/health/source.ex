@@ -14,11 +14,13 @@ defmodule SootDevice.Health.Source do
     * An almost constant gauge has almost no noise. The BEAM process
       count sat at 299 or 300 with a standard deviation of half a
       process, so one more process was a change of level: learning
-      started again, and once a baseline was fitted the same step would
-      be a finding.
+      started again, and once a baseline was fitted the 300th process
+      was a critical drift and the device's level `:degraded`.
     * BEAM memory moves in steps of a few megabytes as processes grow
       and are collected, with little noise in between. Each step reads
-      as a change of level, so a baseline is never fitted.
+      as a change of level, so for three hours no baseline was fitted;
+      the one that then was put the noise at 0.4 % of the level and
+      reported the next 3 MB step as three critical findings.
 
   A tolerance states the size of change that is worth knowing about.
   `{:relative, 0.1}` is 10 % of the value, `{:absolute, 0.25}` is in the
@@ -31,8 +33,8 @@ defmodule SootDevice.Health.Source do
   window MobiusSmarts sees has the tolerance added to or subtracted
   from its average, and its spread widened to match. The sign follows
   the Thue-Morse sequence over the window's end time (shifted per
-  metric): it never repeats more than twice in a row, cancels over any
-  two aligned windows, and has no period. So a window looks the same at
+  metric): it never repeats more than twice in a row, cancels over
+  pairs of consecutive windows, and has no period. So a window looks the same at
   every pass, the average of the series is unchanged, and the pattern
   on its own can never look like a jump, a shift or a drift. What
   Mobius stores and what is uploaded are untouched.
@@ -55,7 +57,8 @@ defmodule SootDevice.Health.Source do
   the tolerance.
 
   Remove this once MobiusSmarts can take a per-metric minimum change
-  itself (proposed upstream as a watch entry's `:min_change`).
+  itself (a patch that adds one, as a watch entry's `:min_change`, has
+  been written for its author).
 
   Only the series read at the detection `resolution` are changed. The
   coarser series the trend projection reads (`trend_resolution`) and
