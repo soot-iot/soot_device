@@ -176,6 +176,19 @@ if Code.ensure_loaded?(Igniter) do
       end
     end
 
+    # A re-run (for instance to bake credentials into a project that
+    # was generated without them) must not fail on the modules the
+    # first run created: they are the operator's from then on.
+    defp create_module_unless_exists(igniter, module, contents) do
+      {exists?, igniter} = Igniter.Project.Module.module_exists(igniter, module)
+
+      if exists? do
+        igniter
+      else
+        Igniter.Project.Module.create_module(igniter, module, contents)
+      end
+    end
+
     defp bake_pem!(igniter, target, source_path) do
       if !File.exists?(source_path) do
         Mix.raise("PEM file to bake into the firmware does not exist: #{source_path}")
@@ -192,7 +205,7 @@ if Code.ensure_loaded?(Igniter) do
     end
 
     defp create_config_module(igniter, config_module, app_name, device_module) do
-      Igniter.Project.Module.create_module(
+      create_module_unless_exists(
         igniter,
         config_module,
         """
@@ -323,7 +336,7 @@ if Code.ensure_loaded?(Igniter) do
     end
 
     defp create_device_module(igniter, device_module, health_module, options) do
-      Igniter.Project.Module.create_module(
+      create_module_unless_exists(
         igniter,
         device_module,
         device_module_body(health_module, options)
@@ -519,7 +532,7 @@ if Code.ensure_loaded?(Igniter) do
 
     defp maybe_create_health_module(igniter, health_module, options) do
       if options[:example] do
-        Igniter.Project.Module.create_module(
+        create_module_unless_exists(
           igniter,
           health_module,
           health_module_body()

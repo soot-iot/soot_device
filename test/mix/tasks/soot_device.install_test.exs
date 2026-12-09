@@ -468,6 +468,29 @@ defmodule Mix.Tasks.SootDevice.InstallTest do
       end
     end
 
+    test "a re-run with credentials bakes them into an existing project" do
+      cert_path = write_pem!("bootstrap.pem", "cert-late")
+      key_path = write_pem!("bootstrap.key", "key-late")
+
+      igniter =
+        test_project(files: %{})
+        |> Igniter.compose_task("soot_device.install", [])
+        |> apply_igniter!()
+        |> Igniter.compose_task("soot_device.install", [
+          "--bootstrap-cert",
+          cert_path,
+          "--bootstrap-key",
+          key_path
+        ])
+
+      assert igniter.issues == []
+
+      igniter
+      |> assert_creates("rootfs_overlay/etc/soot/bootstrap.pem")
+      |> assert_creates("rootfs_overlay/etc/soot/bootstrap.key")
+      |> assert_unchanged("lib/test/device.ex")
+    end
+
     test "is idempotent on rootfs_overlay files (operator-owned)" do
       cert_path = write_pem!("bootstrap.pem", "cert-v1")
       key_path = write_pem!("bootstrap.key", "key-v1")

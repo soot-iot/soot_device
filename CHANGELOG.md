@@ -4,6 +4,14 @@
 
 Initial public release. Declarative DSL on top of `soot_device_protocol`.
 
+### Installer can be re-run on an existing project
+
+* `mix soot_device.install` no longer fails with "File already exists"
+  when the device, config and sampler modules are already there, so
+  `--bootstrap-cert` / `--bootstrap-key` / `--trust-pem` can be given
+  on a later run to bake credentials into a project that was generated
+  without them.
+
 ### Plain topics; no silent start without an MQTT client
 
 * New `topics` section (`on_message :name, &handler/2`) and
