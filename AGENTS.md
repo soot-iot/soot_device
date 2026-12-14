@@ -49,7 +49,8 @@ Runs on Nerves: keep it pure Elixir, no NIFs, no heavy dependencies.
   project's deps. The generated project has MQTT on (`<APP>_MQTT=false` or
   `mqtt: false` turns it off). Tests use the in-memory transport; the real one
   is tested in `soot_device_protocol` (Mosquitto, and EMQX with ash_mqtt's
-  ACLs) and from QEMU firmware by `scripts/qemu_e2e.sh` in the soot repo.
+  ACLs) and from QEMU firmware by the `qemu-flow` stage of `scripts/integration_e2e.sh`
+  in the soot repo.
 - mobius, arrow and mobius_smarts are tracked from GitHub `main`. Read their
   source under `deps/` before relying on an API.
 - A change to the `health` defaults is tried against the recorded device
