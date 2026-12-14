@@ -143,6 +143,8 @@ defmodule SootDevice do
     * `publish(topic, payload, opts \\\\ [])`, `subscribe(topic, handler)`,
       `unsubscribe(topic)` — `SootDevice.publish/4`,
       `SootDevice.subscribe/3`, `SootDevice.unsubscribe/2`.
+    * `mqtt_connected?()` — `SootDevice.mqtt_connected?/1`.
+    * `shadow()` — `SootDevice.shadow/1`.
   """
 
   use Spark.Dsl,
@@ -211,6 +213,12 @@ defmodule SootDevice do
 
       @doc "Drop a topic subscription. See `SootDevice.unsubscribe/2`."
       def unsubscribe(topic), do: SootDevice.unsubscribe(__MODULE__, topic)
+
+      @doc "Whether this device is connected to the broker. See `SootDevice.mqtt_connected?/1`."
+      def mqtt_connected?, do: SootDevice.mqtt_connected?(__MODULE__)
+
+      @doc "The shadow state this device has reported. See `SootDevice.shadow/1`."
+      def shadow, do: SootDevice.shadow(__MODULE__)
     end
   end
 
@@ -352,6 +360,32 @@ defmodule SootDevice do
     Topics.unsubscribe(Runtime.name(device, :topics), name)
   catch
     :exit, {:noproc, _} -> {:error, :not_running}
+  end
+
+  @doc """
+  Whether the device's MQTT client is connected to the broker. `false`
+  as well when the device runs without MQTT or is not started.
+  """
+  @spec mqtt_connected?(module()) :: boolean()
+  def mqtt_connected?(device) do
+    SootDeviceProtocol.MQTT.Client.connected?(Runtime.name(device, :mqtt))
+  catch
+    :exit, _ -> false
+  end
+
+  @doc """
+  The device's reported shadow state as it stands on the device: the
+  values of the `report` declarations and the desired values its
+  `on_change` handlers accepted, by attribute name. What the backend
+  holds is the same once the device has been connected.
+  `{:error, :not_running}` when the device runs without MQTT or
+  declares no shadow.
+  """
+  @spec shadow(module()) :: {:ok, map()} | {:error, :not_running}
+  def shadow(device) do
+    {:ok, SootDeviceProtocol.Shadow.Sync.current(Runtime.name(device, :shadow))}
+  catch
+    :exit, _ -> {:error, :not_running}
   end
 
   defp fetch_stream(device, name) do

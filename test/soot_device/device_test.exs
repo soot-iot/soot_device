@@ -225,6 +225,12 @@ defmodule SootDevice.DeviceTest do
     # not a declared desired attribute
     refute Map.has_key?(Shadow.Sync.current(shadow), "debug")
 
+    # the same through the device module
+    assert Device.mqtt_connected?()
+    assert {:ok, %{"led" => "on"}} = Device.shadow()
+    refute SootDevice.mqtt_connected?(SootDevice.Test.NotStarted)
+    assert SootDevice.shadow(SootDevice.Test.NotStarted) == {:error, :not_running}
+
     TestTransport.deliver(ctx.mqtt, MQTT.Message.new(base <> "/shadow/delta", ~s({"led":"dim"})))
 
     reply_topic = base <> "/cmd/ping/reply/1"

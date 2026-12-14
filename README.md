@@ -324,6 +324,12 @@ state and asks for the desired state again, and reconnects when the enrolled
 certificate is replaced or a new bundle names another broker. It starts even
 if the device is not enrolled or no bundle has arrived yet.
 
+On the device, `MyDevice.mqtt_connected?()` says whether it is connected, and
+`MyDevice.shadow()` returns the reported state as the device holds it
+(`{:ok, %{"firmware_version" => "0.1.0", "uptime_s" => 420, "identify" =>
+true}}`). Each connect is logged (`soot_device_protocol mqtt: connected to
+<host>:<port>`).
+
 ```elixir
 mqtt do
   # all optional: overrides of what the contract bundle says

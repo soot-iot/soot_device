@@ -15,6 +15,10 @@ Initial public release. Declarative DSL on top of `soot_device_protocol`.
   Shadow, the `ping` command and actions run against the broker the
   contract bundle names without further setup. Verified from
   `qemu_aarch64` firmware against Mosquitto with client certificates.
+* `mqtt_connected?/0` and `shadow/0` on the device module
+  (`SootDevice.mqtt_connected?/1`, `SootDevice.shadow/1`): whether the
+  device is connected to the broker, and the reported shadow state as
+  the device holds it.
 
 ### Health detection that leaves `:learning`
 
