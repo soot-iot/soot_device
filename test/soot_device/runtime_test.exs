@@ -14,8 +14,7 @@ defmodule SootDevice.RuntimeTest do
   defp specs(extra \\ []),
     do: Runtime.child_specs(TestDevice, with_transport([enrollment_token: "TOKEN"] ++ extra))
 
-  # :emqtt is not a dependency of this project, and a device that wants
-  # MQTT does not start without a client. The test transport stands in.
+  # The test transport stands in for :emqtt.
   defp with_transport(opts) do
     case Keyword.get(opts, :mqtt) do
       false -> opts
@@ -108,86 +107,41 @@ defmodule SootDevice.RuntimeTest do
              reporter[:reports]
   end
 
-  describe "without the :emqtt client" do
-    setup do
-      # :emqtt is not a dependency of this project
-      refute Code.ensure_loaded?(:emqtt)
-      :ok
-    end
+  test "a device that only declares topic handlers runs them, or says so with MQTT off" do
+    code = """
+    defmodule SootDevice.RuntimeTest.TopicsOnly do
+      use SootDevice, contract_url: "https://x/c", enroll_url: "https://x/e", serial: "T-2"
 
-    test "a device that declares shadow or commands does not start, and says what to add" do
-      error =
-        assert_raise ArgumentError, fn ->
-          Runtime.child_specs(TestDevice, enrollment_token: "TOKEN")
-        end
-
-      assert error.message =~ "SootDevice.Test.TestDevice needs MQTT (it declares a shadow)"
-      assert error.message =~ "the :emqtt client is not available"
-      assert error.message =~ ~s({:emqtt, "~> 1.16"})
-      assert error.message =~ "mqtt: false"
-
-      # the same when it is started, also under the application's supervisor
-      assert_raise ArgumentError, ~r/\{:emqtt, "~> 1.16"\}/, fn ->
-        TestDevice.start_link(enrollment_token: "TOKEN", name: :no_emqtt_device)
+      identity do
+        operational_storage :memory
       end
 
-      Process.flag(:trap_exit, true)
-
-      assert {:error,
-              {:shutdown,
-               {:failed_to_start_child, TestDevice,
-                {:EXIT, {%ArgumentError{message: message}, _stack}}}}} =
-               Supervisor.start_link([{TestDevice, enrollment_token: "TOKEN"}],
-                 strategy: :one_for_one
-               )
-
-      assert message =~ ~s({:emqtt, "~> 1.16"})
-    end
-
-    test "a device that only declares topic handlers does not start either" do
-      code = """
-      defmodule SootDevice.RuntimeTest.TopicsOnly do
-        use SootDevice, contract_url: "https://x/c", enroll_url: "https://x/e", serial: "T-2"
-
-        identity do
-          operational_storage :memory
-        end
-
-        topics do
-          on_message :notices, fn _payload, _meta -> :ok end
-        end
+      topics do
+        on_message :notices, fn _payload, _meta -> :ok end
       end
-      """
-
-      [{module, _}] = Code.compile_string(code)
-      opts = [enrollment_token: "T", trust_pems: ["CA"]]
-
-      assert_raise ArgumentError,
-                   ~r/declares topic handlers.*:emqtt client is not available/s,
-                   fn ->
-                     Runtime.child_specs(module, opts)
-                   end
-
-      # a transport of the caller's own will do
-      specs = Runtime.child_specs(module, opts ++ @mqtt)
-      topics = opts_of(specs, Topics)
-      assert Map.keys(topics[:handlers]) == ["notices"]
-      assert topics[:name] == Runtime.name(module, :topics)
-      assert topics[:mqtt_client] == Runtime.name(module, :mqtt)
-
-      # and so will running without MQTT on purpose
-      log =
-        capture_log(fn ->
-          specs = Runtime.child_specs(module, opts ++ [mqtt: false])
-          refute MQTT.Client in ids(specs)
-          refute Topics in ids(specs)
-        end)
-
-      assert log =~ "declares topic handlers but MQTT is switched off"
     end
+    """
+
+    [{module, _}] = Code.compile_string(code)
+    opts = [enrollment_token: "T", trust_pems: ["CA"]]
+
+    specs = Runtime.child_specs(module, opts ++ @mqtt)
+    topics = opts_of(specs, Topics)
+    assert Map.keys(topics[:handlers]) == ["notices"]
+    assert topics[:name] == Runtime.name(module, :topics)
+    assert topics[:mqtt_client] == Runtime.name(module, :mqtt)
+
+    log =
+      capture_log(fn ->
+        specs = Runtime.child_specs(module, opts ++ [mqtt: false])
+        refute MQTT.Client in ids(specs)
+        refute Topics in ids(specs)
+      end)
+
+    assert log =~ "declares topic handlers but MQTT is switched off"
   end
 
-  test "a device that asks for nothing over MQTT runs without it when :emqtt is missing" do
+  test "every device has the MQTT client, with the emqtt transport unless told otherwise" do
     code = """
     defmodule SootDevice.RuntimeTest.TelemetryOnly do
       use SootDevice, contract_url: "https://x/c", enroll_url: "https://x/e", serial: "T-1"
@@ -199,20 +153,22 @@ defmodule SootDevice.RuntimeTest do
     """
 
     [{module, _}] = Code.compile_string(code)
+    opts = [enrollment_token: "T", trust_pems: ["CA"]]
 
-    log =
-      capture_log(fn ->
-        specs = Runtime.child_specs(module, enrollment_token: "T", trust_pems: ["CA"])
-        refute MQTT.Client in ids(specs)
-        refute Actions in ids(specs)
+    # :emqtt comes with soot_device_protocol
+    assert Code.ensure_loaded?(:emqtt)
 
-        # with a transport there is one, and actions with it
-        specs = Runtime.child_specs(module, [enrollment_token: "T", trust_pems: ["CA"]] ++ @mqtt)
-        assert MQTT.Client in ids(specs)
-        assert Actions in ids(specs)
-      end)
+    specs = Runtime.child_specs(module, opts)
+    assert MQTT.Client in ids(specs)
+    assert Actions in ids(specs)
+    refute Keyword.has_key?(opts_of(specs, MQTT.Client), :transport)
 
-    refute log =~ "emqtt"
+    specs = Runtime.child_specs(module, opts ++ @mqtt)
+    assert opts_of(specs, MQTT.Client)[:transport] == TestTransport
+
+    specs = Runtime.child_specs(module, opts ++ [mqtt: false])
+    refute MQTT.Client in ids(specs)
+    refute Actions in ids(specs)
   end
 
   test "the shadow block's resource picks the bundle's shadow declaration" do

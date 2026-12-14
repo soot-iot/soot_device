@@ -4,6 +4,18 @@
 
 Initial public release. Declarative DSL on top of `soot_device_protocol`.
 
+### MQTT is on
+
+* `emqtt` now comes with `soot_device_protocol` (built without QUIC, so
+  without a NIF); a device project no longer adds it. Every device
+  starts the MQTT client unless started with `mqtt: false`, and the
+  check that refused to start a device without the client is gone.
+* `mix soot_device.install`: the generated project has MQTT on
+  (`config :my_device, mqtt:` reads `<APP>_MQTT`, default `"true"`).
+  Shadow, the `ping` command and actions run against the broker the
+  contract bundle names without further setup. Verified from
+  `qemu_aarch64` firmware against Mosquitto with client certificates.
+
 ### Health detection that leaves `:learning`
 
 On a Raspberry Pi 3 A+ the watched self-metrics stayed in `detection:

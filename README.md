@@ -338,14 +338,13 @@ For a value only known at runtime, pass `mqtt: [transport_opts: [host: ...]]`
 when starting the device; it is merged over the block. `mqtt: false` leaves
 MQTT out.
 
-The MQTT client is `emqtt`, an optional dependency of `soot_device_protocol`
-that this library does not pull in, because it brings a NIF (`quicer`, built
-from source with cmake) that a device without MQTT should not have to carry.
-A device that uses MQTT adds `{:emqtt, "~> 1.16"}` to its own deps. Without
-it, a device that declares `shadow`, `commands`, `topics` handlers or a broker
-does not start: `start_link/1` raises an `ArgumentError` that says which
-dependency to add. One that declares none of them runs without MQTT, and so
-does any device started with `mqtt: false`.
+The MQTT client is `emqtt`. It comes with `soot_device_protocol`, built
+without its QUIC transport, so there is no NIF to cross-compile and nothing to
+add to the device project. Every device starts the client; it keeps trying
+while the broker is unreachable, and enrollment, the contract and telemetry
+uploads do not wait for it. `mqtt: false` leaves MQTT out: `shadow`,
+`commands`, actions and `topics` then do not run, and a warning says so for
+each the device declares.
 
 ### Topics come from the backend
 
@@ -414,7 +413,7 @@ generates:
   generated `<App>.Telemetry.SystemHealth` sampler module. Mobius and health
   detection run with their defaults.
 * `lib/<app>/soot_device_config.ex` — reads URLs, serial, enrollment token,
-  the MQTT switch (`:mqtt`, off until set; the broker comes from the contract
+  the MQTT switch (`:mqtt`, on unless `<APP>_MQTT=false`; the broker comes from the contract
   bundle, `:mqtt_host` / `:mqtt_port` override it) and storage settings from
   the application environment and starts the device only on a target (not on
   the host, unless told to).

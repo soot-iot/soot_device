@@ -288,7 +288,7 @@ defmodule MyDevice.DeviceTest do
       assert Keyword.fetch!(opts, :serial) == "TEST-SERIAL-0001"
     end
 
-    test "device_opts/1 turns MQTT on with :mqtt; the broker comes from the contract bundle" do
+    test "device_opts/1 leaves MQTT out with :mqtt false; the broker comes from the contract bundle" do
       assert Keyword.fetch!(MyDevice.SootDeviceConfig.device_opts(), :mqtt) == false
 
       Application.put_env(:my_device, :mqtt, true)

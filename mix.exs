@@ -36,7 +36,12 @@ defmodule SootDevice.MixProject do
     [
       format: "format --migrate",
       credo: "credo --strict",
-      sobelow: "sobelow --config"
+      sobelow: "sobelow --config",
+      # GHSA-w4f7-4cxr-rv3c covers cowboy < 2.16.0 and gun < 2.4.0.
+      # mix_audit applies both ranges to either package, so it flags the
+      # patched gun 2.9 that emqtt (from soot_device_protocol) pulls in.
+      # Drop the ignore once mix_audit matches the range per package.
+      "deps.audit": "deps.audit --ignore-advisory-ids GHSA-w4f7-4cxr-rv3c"
     ]
   end
 

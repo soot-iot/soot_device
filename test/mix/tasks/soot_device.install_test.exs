@@ -373,13 +373,13 @@ defmodule Mix.Tasks.SootDevice.InstallTest do
       assert diff =~ "TEST_CONTRACT_URL"
     end
 
-    test "seeds the MQTT switch, off by default, and the broker overrides" do
+    test "seeds the MQTT switch, on by default, and the broker overrides" do
       result =
         test_project(files: %{})
         |> Igniter.compose_task("soot_device.install", [])
 
       diff = diff(result, only: "config/config.exs")
-      assert diff =~ ~s|mqtt: System.get_env("TEST_MQTT", "false") == "true"|
+      assert diff =~ ~s|mqtt: System.get_env("TEST_MQTT", "true") == "true"|
       assert diff =~ ~s|mqtt_host: System.get_env("TEST_MQTT_HOST")|
       assert diff =~ ~s|mqtt_port: System.get_env("TEST_MQTT_PORT")|
     end

@@ -43,12 +43,13 @@ Runs on Nerves: keep it pure Elixir, no NIFs, no heavy dependencies.
   bundle. Do not add topic, QoS or client-id options to the DSL, and no default
   topics: what the bundle does not declare does not run. The `mqtt` block only
   overrides where to connect.
-- `emqtt` is not a dependency here (it brings the quicer NIF); a device that
-  uses MQTT adds it, and one that declares a shadow, commands, topic handlers
-  or a broker does not start without it (`Runtime.usable_mqtt/3` raises; the
-  check is at start, not compile time, because a transport of the caller's own
-  is a start option). Tests use the in-memory transport; the real one is tested
-  in `soot_device_protocol` (Mosquitto, and EMQX with ash_mqtt's ACLs).
+- MQTT is part of every device, not an add-on. `emqtt` comes with
+  `soot_device_protocol`, which builds it without QUIC (no NIF) and keeps the
+  `quicer` package from being compiled; do not add `emqtt` or `quicer` to this
+  project's deps. The generated project has MQTT on (`<APP>_MQTT=false` or
+  `mqtt: false` turns it off). Tests use the in-memory transport; the real one
+  is tested in `soot_device_protocol` (Mosquitto, and EMQX with ash_mqtt's
+  ACLs) and from QEMU firmware by `scripts/qemu_e2e.sh` in the soot repo.
 - mobius, arrow and mobius_smarts are tracked from GitHub `main`. Read their
   source under `deps/` before relying on an API.
 - A change to the `health` defaults is tried against the recorded device

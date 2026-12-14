@@ -18,9 +18,9 @@ defmodule Mix.Tasks.SootDevice.Install.Docs do
     and wires the device into the application supervision tree.
 
     The generated device is complete: it enrolls with its bootstrap
-    certificate, keeps the contract bundle fresh, connects (once MQTT
-    is switched on) to the broker the bundle names as the device
-    enrollment made it, and runs a shadow handler, shadow reports and a
+    certificate, keeps the contract bundle fresh, connects to the
+    broker the bundle names as the device enrollment made it, and runs
+    a shadow handler, shadow reports and a
     `ping` command on the topics the bundle declares, uploads
     telemetry, stores its numeric data in Mobius and watches its own
     health with MobiusSmarts. The generated tests boot it against an
@@ -307,12 +307,12 @@ if Code.ensure_loaded?(Igniter) do
           |> Keyword.merge(overrides)
         end
 
-        # With `:mqtt` true (or a `:mqtt_host`) the device connects to
-        # the broker the contract bundle names, as itself: its device
-        # id as client id, its tenant id as username, its operational
-        # certificate. `:mqtt_host` / `:mqtt_port` override the bundle's
-        # address. Otherwise MQTT (and with it shadow, commands and
-        # actions) is left out.
+        # The device connects to the broker the contract bundle names,
+        # as itself: its device id as client id, its tenant id as
+        # username, its operational certificate. `:mqtt_host` /
+        # `:mqtt_port` override the bundle's address. With `:mqtt`
+        # false (and no `:mqtt_host`) MQTT is left out, and with it
+        # shadow, commands and actions.
         defp mqtt_opts do
           host = fetch!(:mqtt_host)
 
@@ -455,10 +455,10 @@ if Code.ensure_loaded?(Igniter) do
           id and its tenant id.
         * MQTT needs no section: the device connects to the broker the
           contract bundle names, with its device id as client id, its
-          tenant id as username and that certificate. It is switched
-          on with the `:mqtt` config key; without it `shadow` and
-          `commands` do not run. Add `mqtt do host "..." end` only to
-          override the bundle's broker.
+          tenant id as username and that certificate. The `:mqtt`
+          config key set to false switches it off; `shadow` and
+          `commands` then do not run. Add `mqtt do host "..." end` only
+          to override the bundle's broker.
         * `shadow`: applies desired state through `on_change` handlers
           and publishes the `report` values, on the topics and with
           the attributes the bundle's shadow declares.
@@ -867,7 +867,7 @@ if Code.ensure_loaded?(Igniter) do
       System.get_env("SOOT_ENROLLMENT_TOKEN")\
       """)
       |> set_config(app_name, :mqtt, """
-      System.get_env("#{env_prefix}_MQTT", "false") == "true"\
+      System.get_env("#{env_prefix}_MQTT", "true") == "true"\
       """)
       |> set_config(app_name, :mqtt_host, """
       System.get_env("#{env_prefix}_MQTT_HOST")\
@@ -989,12 +989,11 @@ if Code.ensure_loaded?(Igniter) do
 
         1. Set `#{env_prefix}_CONTRACT_URL` and friends to your Soot
            backend URLs and `SOOT_ENROLLMENT_TOKEN` to the device's
-           enrollment token. For MQTT set `#{env_prefix}_MQTT=true` and
-           add `{:emqtt, "~> 1.16"}` to your deps (the client is an
-           optional dependency). The broker's address, the device's
-           MQTT identity and every topic come from the backend;
-           `#{env_prefix}_MQTT_HOST` / `_MQTT_PORT` only override the
-           address.
+           enrollment token. MQTT is on: the broker's address, the
+           device's MQTT identity and every topic come from the
+           backend; `#{env_prefix}_MQTT_HOST` / `_MQTT_PORT` only
+           override the address, `#{env_prefix}_MQTT=false` leaves
+           MQTT out.
         2. Boot the app on the target. The device supervisor starts
            Mobius, enrolls, fetches the contract, connects to the
            broker and uploads telemetry. Stream schemas and MQTT topics

@@ -126,10 +126,9 @@ defmodule SootDevice do
       :ok = MyDevice.publish(:events, %{door: "open"})
       :ok = MyDevice.subscribe(:announcements, fn payload, _meta -> ... end)
 
-  MQTT needs `{:emqtt, "~> 1.16"}` in the application's deps. A device
-  that declares a shadow, commands or topic handlers does not start
-  without it (the error says what to add); start it with `mqtt: false`
-  to run without MQTT on purpose.
+  The MQTT client (`:emqtt`) comes with `soot_device_protocol`; a device
+  connects to the broker without further setup. Start it with
+  `mqtt: false` to run without MQTT on purpose.
 
   ## Generated functions
 
